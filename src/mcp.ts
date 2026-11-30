@@ -6,9 +6,10 @@ import {
   waitForLogs,
 } from "./headless.js";
 import type { LogLevel } from "./types.js";
+import { getCurrentVersion } from "./update.js";
 
 const SERVER_NAME = "tail-logs";
-const SERVER_VERSION = "1.0.0";
+const SERVER_VERSION = getCurrentVersion();
 const PROTOCOL_VERSION = "2024-11-05";
 
 interface JsonRpcRequest {

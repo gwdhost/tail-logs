@@ -62,6 +62,13 @@ Verify installation:
 tail-logs --version
 ```
 
+Upgrade to the latest version anytime:
+
+```bash
+tail-logs update          # or: tail-logs upgrade
+tail-logs update --check  # check if a newer version is available without installing
+```
+
 ---
 
 ## Quick Start
@@ -203,6 +210,7 @@ tail-logs --here   # Open viewer in the current terminal tab
 tail-logs init     # Create or overwrite .tail-log.json interactively
 tail-logs add      # Add one or more log sources to .tail-log.json
 tail-logs edit     # Rename, reorder, or remove sources in .tail-log.json
+tail-logs update   # Upgrade to the latest version (alias: upgrade; supports --check, --force, --json)
 ```
 
 ### Headless & AI Agent Commands

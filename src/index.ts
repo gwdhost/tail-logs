@@ -17,8 +17,14 @@ import { openInNewTerminalTab } from "./terminal.js";
 import { ANSI } from "./tui/ansi.js";
 import { TailLogsApp } from "./tui/app.js";
 import type { LogLevel } from "./types.js";
+import {
+  getCurrentVersion,
+  printCachedUpdateNotice,
+  refreshUpdateCacheIfStale,
+  runUpdateCommand,
+} from "./update.js";
 
-const VERSION = "1.0.0";
+const VERSION = getCurrentVersion();
 
 const VALUE_FLAGS = new Set([
   "--cwd",
@@ -110,6 +116,7 @@ ${c(ANSI.bold)}Interactive TUI:${c(ANSI.reset)}
   tail-logs init         Create a new ${CONFIG_FILENAME} interactively
   tail-logs add          Add one or more log sources to ${CONFIG_FILENAME}
   tail-logs edit         Rename, reorder, or remove sources in ${CONFIG_FILENAME}
+  tail-logs update       Upgrade to the latest version (alias: upgrade; supports --check, --force, --json)
 
 ${c(ANSI.bold)}Headless / AI Agent Commands:${c(ANSI.reset)}
   tail-logs sources      List configured sources & live reachability (--json)
@@ -210,6 +217,21 @@ async function main(): Promise<void> {
   if (subcommand === "mcp") {
     await startMcpServer(cwd);
     return;
+  }
+
+  if (subcommand === "update" || subcommand === "upgrade") {
+    await runUpdateCommand({
+      checkOnly: args.includes("--check"),
+      force: args.includes("--force"),
+      json: isJson || isJsonl,
+    });
+    return;
+  }
+
+  const interactiveHuman =
+    !isJson && !isJsonl && Boolean(process.stdout.isTTY);
+  if (interactiveHuman) {
+    refreshUpdateCacheIfStale();
   }
 
   if (subcommand === "sources") {
@@ -356,16 +378,19 @@ async function main(): Promise<void> {
     if (created && created.length > 0) {
       await launchViewer(cwd, isTuiDirect);
     }
+    if (interactiveHuman) printCachedUpdateNotice();
     return;
   }
 
   if (subcommand === "add") {
     await runAddFlow(cwd);
+    if (interactiveHuman) printCachedUpdateNotice();
     return;
   }
 
   if (subcommand === "edit") {
     await runEditFlow(cwd);
+    if (interactiveHuman) printCachedUpdateNotice();
     return;
   }
 
@@ -380,11 +405,13 @@ async function main(): Promise<void> {
   if (!configExists(cwd)) {
     const created = await runInitFlow(cwd, true);
     if (!created || created.length === 0) {
+      if (interactiveHuman) printCachedUpdateNotice();
       return;
     }
   }
 
   await launchViewer(cwd, isTuiDirect);
+  if (interactiveHuman) printCachedUpdateNotice();
 }
 
 main().catch((err) => {
