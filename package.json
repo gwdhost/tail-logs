@@ -6,11 +6,27 @@
   "bin": {
     "tail-logs": "./bin/tail-logs.js"
   },
+  "files": [
+    "bin",
+    "dist",
+    "!dist/test",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc",
     "dev": "bun run src/index.ts",
     "test": "tsc && node --test dist/test/*.test.js",
-    "link:global": "npm run build && npm link"
+    "link:global": "npm run build && npm link",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gwdhost/tail-logs.git"
+  },
+  "homepage": "https://github.com/gwdhost/tail-logs#readme",
+  "bugs": {
+    "url": "https://github.com/gwdhost/tail-logs/issues"
   },
   "keywords": [
     "logs",
@@ -18,7 +34,8 @@
     "docker",
     "cli",
     "tui",
-    "laravel"
+    "laravel",
+    "mcp"
   ],
   "license": "MIT",
   "engines": {
