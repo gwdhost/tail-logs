@@ -96,6 +96,41 @@ export function parseInputChunk(data: Buffer): InputEvent[] {
       }
     }
 
+    // ANSI SS3 sequences (\x1bO...) used by application-mode cursor keys (tmux, screen, some terminals)
+    if (ch === "\x1b" && str[i + 1] === "O") {
+      const code = str[i + 2];
+      if (code === "A") {
+        events.push({ type: "key", name: "up" });
+        i += 3;
+        continue;
+      }
+      if (code === "B") {
+        events.push({ type: "key", name: "down" });
+        i += 3;
+        continue;
+      }
+      if (code === "C") {
+        events.push({ type: "key", name: "right" });
+        i += 3;
+        continue;
+      }
+      if (code === "D") {
+        events.push({ type: "key", name: "left" });
+        i += 3;
+        continue;
+      }
+      if (code === "H") {
+        events.push({ type: "key", name: "home" });
+        i += 3;
+        continue;
+      }
+      if (code === "F") {
+        events.push({ type: "key", name: "end" });
+        i += 3;
+        continue;
+      }
+    }
+
     // ANSI CSI sequences (\x1b[...)
     if (ch === "\x1b" && str[i + 1] === "[") {
       const rest = str.slice(i);
@@ -144,14 +179,22 @@ export function parseInputChunk(data: Buffer): InputEvent[] {
         i += 4;
         continue;
       }
-      if (rest.startsWith("\x1b[H") || rest.startsWith("\x1b[1~")) {
+      if (
+        rest.startsWith("\x1b[H") ||
+        rest.startsWith("\x1b[1~") ||
+        rest.startsWith("\x1b[7~")
+      ) {
         events.push({ type: "key", name: "home" });
-        i += rest.startsWith("\x1b[1~") ? 4 : 3;
+        i += rest.startsWith("\x1b[H") ? 3 : 4;
         continue;
       }
-      if (rest.startsWith("\x1b[F") || rest.startsWith("\x1b[4~")) {
+      if (
+        rest.startsWith("\x1b[F") ||
+        rest.startsWith("\x1b[4~") ||
+        rest.startsWith("\x1b[8~")
+      ) {
         events.push({ type: "key", name: "end" });
-        i += rest.startsWith("\x1b[4~") ? 4 : 3;
+        i += rest.startsWith("\x1b[F") ? 3 : 4;
         continue;
       }
       if (rest.startsWith("\x1b[3~")) {
@@ -159,8 +202,10 @@ export function parseInputChunk(data: Buffer): InputEvent[] {
         i += 4;
         continue;
       }
-      // Kitty keyboard protocol / CSI u: \x1b[<codepoint>(;<modifiers>)?u
-      const csiU = /^\x1b\[(\d+)(?:;(\d+))?u/.exec(rest);
+      // Kitty keyboard protocol / CSI u: \x1b[<codepoint>(:<subparams>)?(;<modifiers>(:<event>)?)?u
+      const csiU = /^\x1b\[(\d+)(?::\d+)*(?:;(\d+)(?::\d+)*)?u/.exec(
+        rest,
+      );
       if (csiU) {
         const decoded = decodeCsiUKey(
           Number(csiU[1]),

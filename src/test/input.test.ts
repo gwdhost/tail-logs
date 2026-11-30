@@ -56,4 +56,28 @@ describe("input parser", () => {
       { type: "mouse", action: "release", x: 15, y: 10 },
     ]);
   });
+
+  it("parses SS3 cursor keys, rxvt Home/End, and Kitty CSI u subparameters", () => {
+    assert.deepEqual(
+      parseInputChunk(
+        Buffer.from("\x1bOA\x1bOB\x1bOC\x1bOD\x1bOH\x1bOF"),
+      ),
+      [
+        { type: "key", name: "up" },
+        { type: "key", name: "down" },
+        { type: "key", name: "right" },
+        { type: "key", name: "left" },
+        { type: "key", name: "home" },
+        { type: "key", name: "end" },
+      ],
+    );
+    assert.deepEqual(parseInputChunk(Buffer.from("\x1b[7~\x1b[8~")), [
+      { type: "key", name: "home" },
+      { type: "key", name: "end" },
+    ]);
+    assert.deepEqual(
+      parseInputChunk(Buffer.from("\x1b[99:67;9:1u")),
+      [{ type: "key", name: "c", cmd: true }],
+    );
+  });
 });

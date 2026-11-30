@@ -20,8 +20,10 @@ With `tail-logs`, you define your project's log sources once in
 `.tail-log.json` (or walk through the 10-second interactive setup
 wizard), run `tail-logs`, and get:
 
-- **Automatic new terminal tab** in iTerm2 / Terminal.app that
-  **closes itself cleanly** when you quit (`q`).
+- **Automatic new terminal tab** in Ghostty, iTerm2, Terminal.app,
+  WezTerm, Kitty, tmux, Windows Terminal, GNOME Terminal, and Konsole
+  (with automatic inline fallback in Warp, Alacritty, Cursor/VS Code,
+  etc.) that **closes itself cleanly** when you quit (`q`).
 - **Split-pane live tailing** (vertical, horizontal, or auto-grid)
   with a **global search bar** that filters every pane at once.
 - **Pane-scoped character selection & double-click UUID copy** — drag

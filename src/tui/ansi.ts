@@ -177,7 +177,7 @@ export function wrapLine(line: string, width: number): string[] {
 }
 
 /**
- * Copy text to system clipboard (macOS pbcopy, Linux xclip/wl-copy, plus OSC 52 fallback).
+ * Copy text to system clipboard (macOS pbcopy, Windows clip, Linux wl-copy/xclip/xsel, plus OSC 52 fallback).
  */
 export function copyToClipboard(text: string): boolean {
   let ok = false;
@@ -194,6 +194,12 @@ export function copyToClipboard(text: string): boolean {
       });
       ok = res2.status === 0;
     }
+  } else if (process.platform === "win32") {
+    const res = spawnSync("clip", [], {
+      input: text,
+      encoding: "utf8",
+    });
+    ok = res.status === 0;
   } else {
     for (const [cmd, args] of [
       ["wl-copy", []],
@@ -211,7 +217,7 @@ export function copyToClipboard(text: string): boolean {
     }
   }
 
-  // Also emit OSC 52 clipboard sequence (supported by iTerm2, Ghostty, WezTerm, Kitty)
+  // Also emit OSC 52 clipboard sequence (supported by iTerm2, Ghostty, WezTerm, Kitty, Windows Terminal, tmux)
   if (process.stdout.isTTY) {
     try {
       const b64 = Buffer.from(text, "utf8").toString("base64");
