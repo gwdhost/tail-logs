@@ -38,6 +38,18 @@ wizard), run `tail-logs`, and get:
 Requires **Node.js >= 20** (or **Bun**). Zero runtime dependencies.
 
 ```bash
+npm install -g tail-logs
+```
+
+Or run without installing globally:
+
+```bash
+npx tail-logs
+```
+
+Or install from source:
+
+```bash
 git clone https://github.com/gwdhost/tail-logs.git
 cd tail-logs
 npm install
