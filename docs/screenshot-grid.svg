@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620">
+  <defs>
+    <style>
+      .mono { font-family: 'SF Mono', 'JetBrains Mono', 'Fira Code', Menlo, Monaco, Consolas, monospace; font-size: 12px; }
+      .bold { font-weight: 700; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 12px; fill: #9ca3af; }
+    </style>
+  </defs>
+
+  <!-- Window Frame -->
+  <rect x="0" y="0" width="1120" height="620" rx="12" fill="#181b20" stroke="#2f3542" stroke-width="1.5"/>
+
+  <!-- macOS Titlebar -->
+  <rect x="1" y="1" width="1118" height="34" rx="11" fill="#232730"/>
+  <rect x="1" y="20" width="1118" height="15" fill="#232730"/>
+  <circle cx="22" cy="18" r="6" fill="#ff5f56"/>
+  <circle cx="42" cy="18" r="6" fill="#ffbd2e"/>
+  <circle cx="62" cy="18" r="6" fill="#27c93f"/>
+  <text x="560" y="22" text-anchor="middle" class="title">tail-logs — Split-Pane Log Viewer (iTerm2)</text>
+
+  <!-- Top Global Search & Status Bar -->
+  <rect x="1" y="36" width="1118" height="28" fill="#262b36"/>
+  <text x="14" y="54" class="mono bold" fill="#56d4dd">/ Filter:</text>
+  <text x="86" y="54" class="mono" fill="#f3f4f6">correlation !healthcheck</text>
+  <rect x="260" y="42" width="2" height="15" fill="#56d4dd"/>
+
+  <text x="735" y="54" class="mono" fill="#9ca3af">[TXT]</text>
+  <text x="780" y="54" class="mono" fill="#9ca3af">LVL:ALL</text>
+  <text x="840" y="54" class="mono" fill="#6b7280">|</text>
+  <text x="856" y="54" class="mono bold" fill="#facc15">NOTIFY</text>
+  <text x="910" y="54" class="mono bold" fill="#4ade80">WRAP</text>
+  <text x="952" y="54" class="mono" fill="#38bdf8">GRID</text>
+  <text x="996" y="54" class="mono" fill="#9ca3af">? help</text>
+
+  <!-- Pane 1 (Top-Left, Inactive) -->
+  <rect x="12" y="72" width="544" height="248" rx="4" fill="#14171c" stroke="#4b5563" stroke-width="1"/>
+  <rect x="22" y="64" width="320" height="16" fill="#181b20"/>
+  <text x="26" y="76" class="mono" fill="#e5e7eb">[1] laravel.log</text>
+  <text x="142" y="76" class="mono bold" fill="#4ade80">● LIVE</text>
+  <rect x="196" y="65" width="38" height="14" rx="2" fill="#dc2626"/>
+  <text x="203" y="76" class="mono bold" fill="#ffffff">! 2</text>
+  <text x="242" y="76" class="mono" fill="#6b7280">117/117</text>
+
+  <text x="22" y="96" class="mono" fill="#56d4dd">[2026-11-30 08:12:04] local.INFO: Request received {"method":"POST",</text>
+  <text x="22" y="114" class="mono" fill="#56d4dd">"url":"/api/orders","correlation":"2a3aa080-ddff-4fe5-8cc8-a52f3d89ba53"}</text>
+  <text x="22" y="136" class="mono" fill="#facc15">[2026-11-30 08:12:05] local.WARNING: Slow SQL query (412ms)</text>
+  <text x="22" y="154" class="mono" fill="#facc15">{"correlation":"2a3aa080-ddff-4fe5-8cc8-a52f3d89ba53","table":"orders"}</text>
+  <text x="22" y="176" class="mono bold" fill="#e879f9">────────── MARK 08:12:06 ──────────</text>
+  <text x="22" y="198" class="mono" fill="#f87171">[2026-11-30 08:12:07] local.ERROR: Payment gateway timeout</text>
+  <text x="22" y="216" class="mono" fill="#f87171">{"correlation":"2a3aa080-ddff-4fe5-8cc8-a52f3d89ba53"}</text>
+  <text x="415" y="216" class="mono" fill="#c084fc">[+14 lines]</text>
+  <text x="22" y="238" class="mono" fill="#56d4dd">[2026-11-30 08:12:08] local.INFO: Retrying job #4821 {"attempt":2,</text>
+  <text x="22" y="256" class="mono" fill="#56d4dd">"correlation":"2a3aa080-ddff-4fe5-8cc8-a52f3d89ba53"}</text>
+  <rect x="22" y="312" width="215" height="14" fill="#181b20"/>
+  <text x="26" y="323" class="mono" fill="#6b7280">./storage/logs/laravel.log</text>
+
+  <!-- Pane 2 (Top-Right, ACTIVE with Cyan Border, Copy/Full Buttons, Highlighted UUID) -->
+  <rect x="564" y="72" width="544" height="248" rx="4" fill="#14171c" stroke="#38bdf8" stroke-width="1.5"/>
+  <rect x="574" y="64" width="335" height="16" fill="#181b20"/>
+  <text x="578" y="76" class="mono bold" fill="#ffffff">[2] auth-api:laravel.log</text>
+  <text x="760" y="76" class="mono bold" fill="#4ade80">● LIVE</text>
+  <text x="814" y="76" class="mono" fill="#6b7280">200/200</text>
+  <!-- Copy & Full Buttons -->
+  <rect x="988" y="64" width="48" height="16" rx="2" fill="#2d3340"/>
+  <text x="996" y="76" class="mono" fill="#4ade80">Copy</text>
+  <rect x="1044" y="64" width="48" height="16" rx="2" fill="#2d3340"/>
+  <text x="1052" y="76" class="mono" fill="#38bdf8">Full</text>
+
+  <text x="574" y="96" class="mono" fill="#6b7280">[2026-11-30 08:12:04] local.DEBUG: Checking JWT signature</text>
+  <text x="574" y="114" class="mono" fill="#6b7280">{"correlation":"2a3aa080-ddff-4fe5-8cc8-a52f3d89ba53"}</text>
+  <text x="574" y="136" class="mono bold" fill="#e879f9">────────── MARK 08:12:06 ──────────</text>
+  <!-- Selected row with exact UUID character selection -->
+  <rect x="566" y="148" width="540" height="58" fill="#242936"/>
+  <text x="574" y="164" class="mono" fill="#56d4dd">[2026-11-30 08:12:07] local.INFO: Response resolved. {"status":200,</text>
+  <text x="574" y="182" class="mono" fill="#56d4dd">"url":"http://auth-api/authorize","correlation":"</text>
+  <rect x="920" y="170" width="176" height="16" fill="#22d3ee"/>
+  <text x="922" y="182" class="mono bold" fill="#0f172a">2a3aa080-ddff-4fe5-8cc8-</text>
+  <rect x="574" y="188" width="88" height="16" fill="#22d3ee"/>
+  <text x="574" y="200" class="mono bold" fill="#0f172a">a52f3d89ba53</text>
+  <text x="664" y="200" class="mono" fill="#56d4dd">","processing_time":"0.015"}</text>
+
+  <rect x="574" y="312" width="330" height="14" fill="#181b20"/>
+  <text x="578" y="323" class="mono" fill="#6b7280">docker:auth-api /var/www/html/storage/logs/laravel.log</text>
+
+  <!-- Pane 3 (Bottom-Left, Paused with ↓ Bottom button) -->
+  <rect x="12" y="328" width="544" height="248" rx="4" fill="#14171c" stroke="#4b5563" stroke-width="1"/>
+  <rect x="22" y="320" width="320" height="16" fill="#181b20"/>
+  <text x="26" y="332" class="mono" fill="#e5e7eb">[3] worker:laravel.log</text>
+  <text x="190" y="332" class="mono bold" fill="#facc15">⏸ PAUSED +12</text>
+  <text x="292" y="332" class="mono" fill="#6b7280">84/96</text>
+
+  <text x="22" y="352" class="mono" fill="#56d4dd">[2026-11-30 08:11:58] local.INFO: Processing OrderExportJob</text>
+  <text x="22" y="370" class="mono" fill="#56d4dd">{"correlation":"2a3aa080-ddff-4fe5-8cc8-a52f3d89ba53","rows":1420}</text>
+  <text x="22" y="392" class="mono" fill="#56d4dd">[2026-11-30 08:11:59] local.INFO: Export uploaded to S3</text>
+  <text x="22" y="410" class="mono" fill="#56d4dd">{"correlation":"2a3aa080-ddff-4fe5-8cc8-a52f3d89ba53","ms":318}</text>
+  <text x="22" y="432" class="mono bold" fill="#e879f9">────────── MARK 08:12:06 ──────────</text>
+  <text x="22" y="454" class="mono" fill="#f87171">[2026-11-30 08:12:07] local.ERROR: Redis connection reset</text>
+  <text x="22" y="472" class="mono" fill="#f87171">{"correlation":"2a3aa080-ddff-4fe5-8cc8-a52f3d89ba53"}</text>
+  <rect x="22" y="568" width="290" height="14" fill="#181b20"/>
+  <text x="26" y="579" class="mono" fill="#6b7280">docker:worker /var/www/html/storage/logs/…</text>
+  <rect x="462" y="568" width="84" height="16" rx="2" fill="#22d3ee"/>
+  <text x="470" y="580" class="mono bold" fill="#0f172a">↓ Bottom</text>
+
+  <!-- Pane 4 (Bottom-Right, Docker stdout) -->
+  <rect x="564" y="328" width="544" height="248" rx="4" fill="#14171c" stroke="#4b5563" stroke-width="1"/>
+  <rect x="574" y="320" width="260" height="16" fill="#181b20"/>
+  <text x="578" y="332" class="mono" fill="#e5e7eb">[4] nginx (stdout)</text>
+  <text x="716" y="332" class="mono bold" fill="#4ade80">● LIVE</text>
+  <text x="770" y="332" class="mono" fill="#6b7280">58/58</text>
+
+  <text x="574" y="352" class="mono" fill="#e5e7eb">172.18.0.1 - "POST /api/orders HTTP/1.1" 200 1842 "correlation=2a3aa080"</text>
+  <text x="574" y="374" class="mono" fill="#e5e7eb">172.18.0.1 - "GET /api/projects HTTP/1.1" 200 9410 "correlation=2a3aa080"</text>
+  <text x="574" y="396" class="mono bold" fill="#e879f9">────────── MARK 08:12:06 ──────────</text>
+  <text x="574" y="418" class="mono" fill="#f87171">172.18.0.1 - "POST /api/checkout HTTP/1.1" 504 562 "correlation=2a3aa080"</text>
+  <text x="574" y="440" class="mono" fill="#e5e7eb">172.18.0.1 - "POST /api/checkout HTTP/1.1" 200 1204 "correlation=2a3aa080"</text>
+  <rect x="574" y="568" width="160" height="14" fill="#181b20"/>
+  <text x="578" y="579" class="mono" fill="#6b7280">docker logs nginx</text>
+
+  <!-- Bottom Toast Bar -->
+  <rect x="1" y="592" width="1118" height="27" rx="0" fill="#22d3ee"/>
+  <text x="14" y="610" class="mono bold" fill="#0f172a">✓ Copied: "2a3aa080-ddff-4fe5-8cc8-a52f3d89ba53"</text>
+</svg>

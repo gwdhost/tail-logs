@@ -1,0 +1,31 @@
+{
+  "name": "tail-logs",
+  "version": "1.0.0",
+  "description": "Fast split-pane CLI log tailer for local files and Docker containers",
+  "type": "module",
+  "bin": {
+    "tail-logs": "./bin/tail-logs.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "bun run src/index.ts",
+    "test": "tsc && node --test dist/test/*.test.js",
+    "link:global": "npm run build && npm link"
+  },
+  "keywords": [
+    "logs",
+    "tail",
+    "docker",
+    "cli",
+    "tui",
+    "laravel"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}
