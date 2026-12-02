@@ -1,4 +1,8 @@
 node_modules/
 dist/
+target/
+artifacts/
+npm/
 .DS_Store
 *.log
+.env
