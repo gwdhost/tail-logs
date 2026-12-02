@@ -1,4 +1,4 @@
-use std::fs::{self, File, Metadata};
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -140,21 +140,42 @@ pub fn tail_file_text(path: &Path, n: u64) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Identifies the underlying file (like dev + inode) so rotation can be detected.
 #[cfg(unix)]
-fn file_identity(meta: &Metadata) -> (u64, u64) {
+fn file_identity(file: &File) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    (meta.dev(), meta.ino())
+    let meta = file.metadata()?;
+    Ok((meta.dev(), meta.ino()))
 }
 
-#[cfg(not(unix))]
-fn file_identity(meta: &Metadata) -> (u64, u64) {
-    let created = meta
-        .created()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    (created, 0)
+#[cfg(unix)]
+fn path_identity(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+/// Volume serial + file index. Creation time can't be used: NTFS "tunneling" gives a file
+/// re-created under a just-renamed name the old file's creation time.
+#[cfg(windows)]
+fn file_identity(file: &File) -> io::Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    // SAFETY: the handle is valid for the lifetime of `file`, and `info` is a plain C struct.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok((u64::from(info.dwVolumeSerialNumber), index))
+}
+
+#[cfg(windows)]
+fn path_identity(path: &Path) -> io::Result<(u64, u64)> {
+    // std opens with FILE_SHARE_DELETE, so this never blocks the writer from rotating the file.
+    file_identity(&File::open(path)?)
 }
 
 pub fn docker_exec_tail_script(path: &str, tail_lines: u64) -> String {
@@ -313,8 +334,8 @@ async fn run_file(
         Ok(v) => v,
         Err(e) => return format!("{display_path}: {e}"),
     };
-    let mut identity = match file.metadata() {
-        Ok(m) => file_identity(&m),
+    let mut identity = match file_identity(&file) {
+        Ok(id) => id,
         Err(e) => return format!("{display_path}: {e}"),
     };
 
@@ -326,20 +347,17 @@ async fn run_file(
 
     loop {
         tokio::time::sleep(FILE_POLL_INTERVAL).await;
-        let Ok(meta) = fs::metadata(abs_path) else {
+        let Ok(current) = path_identity(abs_path) else {
             // File was removed (e.g. during rotation): keep waiting for it to reappear
             continue;
         };
-        if file_identity(&meta) != identity {
+        if current != identity {
             // Rotated / replaced: follow the new file from the beginning
             match File::open(abs_path) {
                 Ok(f) => {
                     file = f;
                     pos = 0;
-                    identity = file
-                        .metadata()
-                        .map(|m| file_identity(&m))
-                        .unwrap_or(identity);
+                    identity = file_identity(&file).unwrap_or(current);
                     splitter = LineSplitter::default();
                 }
                 Err(_) => continue,
@@ -458,6 +476,7 @@ async fn run_process(cmd: &str, args: &[String], stderr_is_log: bool, em: &mut E
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::io::Write;
 
     #[test]
