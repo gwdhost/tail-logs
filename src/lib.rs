@@ -1,0 +1,13 @@
+pub mod cli;
+pub mod config;
+pub mod docker;
+pub mod headless;
+pub mod mcp;
+pub mod parser;
+pub mod setup;
+pub mod tailer;
+pub mod terminal;
+pub mod tui;
+pub mod types;
+pub mod update;
+pub mod util;
