@@ -37,6 +37,15 @@ import {
   type Rect,
 } from "./layout.js";
 import {
+  centerWrappedEntry,
+  computeWrappedBottomTopPos,
+  ensureSelectedVisibleInWrappedWindow,
+  isAtWrappedBottom,
+  nextAutoFollowAfterScroll,
+  scrollUnwrapped,
+  scrollWrapped,
+} from "./scroll.js";
+import {
   extractSelectedText,
   extractTokenAtPosition,
   getRowSelectionColumns,
@@ -44,6 +53,7 @@ import {
 } from "./selection.js";
 
 const MAX_ENTRIES_PER_PANE = 5000;
+const MAX_ENTRIES_WHILE_SCROLLED = 50_000;
 const RENDER_INTERVAL_MS = 33; // ~30fps cap for smooth high-throughput tailing
 const NOTIFY_COOLDOWN_MS = 4000;
 const STARTUP_NOTIFY_GRACE_MS = 1500;
@@ -77,6 +87,7 @@ interface PaneState {
   paused: boolean;
   autoFollow: boolean;
   scrollTop: number;
+  scrollRowOffset: number;
   scrollLeft: number;
   selectedIndex: number;
   renderedRowEntryIndices: number[];
@@ -97,8 +108,11 @@ interface MergedItem {
 interface InspectorState {
   paneLabel: string;
   entry: LogEntry;
+  rawLines: string[];
   lines: string[];
+  wrappedWidth: number;
   scrollTop: number;
+  fullView: boolean;
 }
 
 export class TailLogsApp {
@@ -114,6 +128,7 @@ export class TailLogsApp {
 
   // Merged timeline viewport state
   private mergedScrollTop = 0;
+  private mergedScrollRowOffset = 0;
   private mergedScrollLeft = 0;
   private mergedSelectedIndex = 0;
   private mergedAutoFollow = true;
@@ -184,6 +199,7 @@ export class TailLogsApp {
       paused: false,
       autoFollow: true,
       scrollTop: 0,
+      scrollRowOffset: 0,
       scrollLeft: 0,
       selectedIndex: 0,
       renderedRowEntryIndices: [],
@@ -388,11 +404,36 @@ export class TailLogsApp {
     isUpdate: boolean,
   ): void {
     if (!isUpdate) {
-      const wasAtBottom =
-        pane.selectedIndex >= pane.entries.length - 1;
+      const hasFilter = Boolean(
+        this.searchQuery || this.minLevel !== "all",
+      );
+      const entryMatches =
+        !hasFilter ||
+        matchesFilter(
+          entry,
+          this.searchQuery,
+          this.useRegex,
+          this.minLevel,
+        );
+
+      let prevFilteredLen = pane.entries.length;
+      if (
+        hasFilter &&
+        entryMatches &&
+        pane.autoFollow &&
+        !pane.paused
+      ) {
+        prevFilteredLen = this.getFilteredEntries(pane).length;
+      }
+      const wasAtBottom = pane.selectedIndex >= prevFilteredLen - 1;
       pane.entries.push(entry);
-      if (pane.autoFollow && !pane.paused && wasAtBottom) {
-        pane.selectedIndex = pane.entries.length - 1;
+      if (
+        pane.autoFollow &&
+        !pane.paused &&
+        entryMatches &&
+        wasAtBottom
+      ) {
+        pane.selectedIndex = prevFilteredLen;
       }
       if (entry.level === "error" && !entry.isMarker) {
         pane.errorCount += 1;
@@ -410,14 +451,103 @@ export class TailLogsApp {
         }
       }
 
-      if (pane.entries.length > MAX_ENTRIES_PER_PANE) {
-        const overflow = pane.entries.length - MAX_ENTRIES_PER_PANE;
-        pane.entries.splice(0, overflow);
-        pane.scrollTop = Math.max(0, pane.scrollTop - overflow);
-        pane.selectedIndex = Math.max(
-          0,
-          pane.selectedIndex - overflow,
-        );
+      const isScrolledAway =
+        !pane.autoFollow ||
+        pane.paused ||
+        (this.mergedMode &&
+          (!this.mergedAutoFollow || this.mergedPaused));
+      const maxEntries = isScrolledAway
+        ? MAX_ENTRIES_WHILE_SCROLLED
+        : MAX_ENTRIES_PER_PANE;
+
+      if (pane.entries.length > maxEntries) {
+        const overflow = pane.entries.length - maxEntries;
+
+        let mergedTopEntry: LogEntry | null = null;
+        let mergedSelEntry: LogEntry | null = null;
+        const trackMergedEviction =
+          this.mergedMode &&
+          (!this.mergedAutoFollow || this.mergedPaused);
+        if (trackMergedEviction) {
+          const mergedItems = this.getMergedItems();
+          mergedTopEntry =
+            mergedItems[this.mergedScrollTop]?.entry ?? null;
+          mergedSelEntry =
+            mergedItems[this.mergedSelectedIndex]?.entry ?? null;
+        }
+
+        const evicted = pane.entries.splice(0, overflow);
+        const evictedMatching = hasFilter
+          ? evicted.filter((e) =>
+              matchesFilter(
+                e,
+                this.searchQuery,
+                this.useRegex,
+                this.minLevel,
+              ),
+            )
+          : evicted;
+        const evictedCount = evictedMatching.length;
+
+        if (evictedCount > 0) {
+          if (pane.scrollTop < evictedCount) {
+            pane.scrollTop = 0;
+            pane.scrollRowOffset = 0;
+          } else {
+            pane.scrollTop -= evictedCount;
+          }
+          pane.selectedIndex = Math.max(
+            0,
+            pane.selectedIndex - evictedCount,
+          );
+
+          if (trackMergedEviction) {
+            let droppedBeforeTop = 0;
+            let droppedTop = false;
+            let droppedBeforeSel = 0;
+            for (const e of evictedMatching) {
+              if (mergedTopEntry) {
+                if (e === mergedTopEntry) {
+                  droppedTop = true;
+                } else if (
+                  e.receivedAt < mergedTopEntry.receivedAt ||
+                  (e.receivedAt === mergedTopEntry.receivedAt &&
+                    e.id < mergedTopEntry.id)
+                ) {
+                  droppedBeforeTop++;
+                }
+              }
+              if (mergedSelEntry) {
+                if (
+                  e !== mergedSelEntry &&
+                  (e.receivedAt < mergedSelEntry.receivedAt ||
+                    (e.receivedAt === mergedSelEntry.receivedAt &&
+                      e.id < mergedSelEntry.id))
+                ) {
+                  droppedBeforeSel++;
+                }
+              }
+            }
+            if (droppedTop) {
+              this.mergedScrollTop = Math.max(
+                0,
+                this.mergedScrollTop - droppedBeforeTop,
+              );
+              this.mergedScrollRowOffset = 0;
+            } else if (droppedBeforeTop > 0) {
+              this.mergedScrollTop = Math.max(
+                0,
+                this.mergedScrollTop - droppedBeforeTop,
+              );
+            }
+            if (droppedBeforeSel > 0) {
+              this.mergedSelectedIndex = Math.max(
+                0,
+                this.mergedSelectedIndex - droppedBeforeSel,
+              );
+            }
+          }
+        }
       }
 
       if (pane.paused) {
@@ -702,6 +832,10 @@ export class TailLogsApp {
         return;
       case "W":
         this.wrapLines = !this.wrapLines;
+        for (const p of this.panes) {
+          p.scrollRowOffset = 0;
+        }
+        this.mergedScrollRowOffset = 0;
         saveUserPrefs({
           wrapLines: this.wrapLines,
           notifyOnError: this.notifyOnError,
@@ -776,8 +910,29 @@ export class TailLogsApp {
         return;
       case "right":
         if (this.wrapLines) {
+          if (this.mergedMode) {
+            const items = this.getMergedItems();
+            const item = items[this.mergedSelectedIndex];
+            if (item && item.entry.continuation.length > 0) {
+              this.mergedAutoFollow = false;
+              this.openInspectorForEntry(
+                item.paneLabel,
+                item.entry,
+                true,
+              );
+              return;
+            }
+          } else if (pane) {
+            const filtered = this.getFilteredEntries(pane);
+            const entry = filtered[pane.selectedIndex];
+            if (entry && entry.continuation.length > 0) {
+              pane.autoFollow = false;
+              this.openInspectorForEntry(pane.label, entry, true);
+              return;
+            }
+          }
           this.showToast(
-            "Line wrap is ON — press W to disable wrap & scroll sideways",
+            "Line wrap is ON — → expands multi-line entries (Enter: inspect, W: unwrap)",
           );
         } else if (this.mergedMode) {
           const step = ev.shift ? 24 : 8;
@@ -833,11 +988,13 @@ export class TailLogsApp {
           this.mergedAutoFollow = false;
           this.mergedSelectedIndex = 0;
           this.mergedScrollTop = 0;
+          this.mergedScrollRowOffset = 0;
           this.scheduleRender(true);
         } else if (pane) {
           pane.autoFollow = false;
           pane.selectedIndex = 0;
           pane.scrollTop = 0;
+          pane.scrollRowOffset = 0;
           this.scheduleRender(true);
         }
         return;
@@ -936,12 +1093,73 @@ export class TailLogsApp {
     }
   }
 
+  private getInspectorMetrics(
+    cols: number,
+    rows: number,
+    fullView: boolean,
+  ): {
+    startX: number;
+    startY: number;
+    modalW: number;
+    modalH: number;
+    innerW: number;
+    bodyH: number;
+  } {
+    if (fullView) {
+      const modalW = Math.max(20, cols);
+      const modalH = Math.max(3, rows - 2);
+      return {
+        startX: 1,
+        startY: 2,
+        modalW,
+        modalH,
+        innerW: Math.max(1, modalW - 4),
+        bodyH: Math.max(1, modalH - 2),
+      };
+    }
+    const modalW = Math.max(40, Math.min(cols - 4, 120));
+    const modalH = Math.max(8, rows - 4);
+    return {
+      startX: Math.max(1, Math.floor((cols - modalW) / 2) + 1),
+      startY: Math.max(1, Math.floor((rows - modalH) / 2) + 1),
+      modalW,
+      modalH,
+      innerW: Math.max(1, modalW - 4),
+      bodyH: Math.max(1, modalH - 4),
+    };
+  }
+
+  private syncInspectorLines(innerW: number): void {
+    if (!this.inspector || this.inspector.wrappedWidth === innerW) {
+      return;
+    }
+    const wrapped: string[] = [];
+    for (const line of this.inspector.rawLines) {
+      wrapped.push(...wrapLine(line, innerW));
+    }
+    this.inspector.lines = wrapped;
+    this.inspector.wrappedWidth = innerW;
+  }
+
   private handleInspectorKey(ev: InputEvent): void {
     if (ev.type !== "key" || !this.inspector) return;
-    const modalBodyH = Math.max(5, (process.stdout.rows || 24) - 8);
+    const cols = Math.max(40, process.stdout.columns || 80);
+    const rows = Math.max(10, process.stdout.rows || 24);
+    const { innerW, bodyH } = this.getInspectorMetrics(
+      cols,
+      rows,
+      this.inspector.fullView,
+    );
+    this.syncInspectorLines(innerW);
+    const maxScroll = Math.max(
+      0,
+      this.inspector.lines.length - bodyH,
+    );
 
     switch (ev.name) {
       case "escape":
+      case "left":
+      case "h":
       case "enter":
       case "q":
         this.inspector = null;
@@ -958,7 +1176,7 @@ export class TailLogsApp {
       case "down":
       case "j":
         this.inspector.scrollTop = Math.min(
-          Math.max(0, this.inspector.lines.length - modalBodyH),
+          maxScroll,
           this.inspector.scrollTop + 1,
         );
         this.scheduleRender(true);
@@ -966,16 +1184,36 @@ export class TailLogsApp {
       case "pageup":
         this.inspector.scrollTop = Math.max(
           0,
-          this.inspector.scrollTop - modalBodyH,
+          this.inspector.scrollTop - bodyH,
         );
         this.scheduleRender(true);
         return;
       case "pagedown":
         this.inspector.scrollTop = Math.min(
-          Math.max(0, this.inspector.lines.length - modalBodyH),
-          this.inspector.scrollTop + modalBodyH,
+          maxScroll,
+          this.inspector.scrollTop + bodyH,
         );
         this.scheduleRender(true);
+        return;
+      case "u":
+        if (ev.ctrl) {
+          this.inspector.scrollTop = Math.max(
+            0,
+            this.inspector.scrollTop -
+              Math.max(1, Math.floor(bodyH / 2)),
+          );
+          this.scheduleRender(true);
+        }
+        return;
+      case "d":
+        if (ev.ctrl) {
+          this.inspector.scrollTop = Math.min(
+            maxScroll,
+            this.inspector.scrollTop +
+              Math.max(1, Math.floor(bodyH / 2)),
+          );
+          this.scheduleRender(true);
+        }
         return;
       case "home":
       case "g":
@@ -985,10 +1223,7 @@ export class TailLogsApp {
       case "end":
       case "G":
       case "b":
-        this.inspector.scrollTop = Math.max(
-          0,
-          this.inspector.lines.length - modalBodyH,
-        );
+        this.inspector.scrollTop = maxScroll;
         this.scheduleRender(true);
         return;
       case "y": {
@@ -1020,7 +1255,27 @@ export class TailLogsApp {
     }
 
     if (this.inspector) {
-      const modalBodyH = Math.max(5, (process.stdout.rows || 24) - 8);
+      const cols = Math.max(40, process.stdout.columns || 80);
+      const rows = Math.max(10, process.stdout.rows || 24);
+      const { startX, startY, modalW, innerW, bodyH } =
+        this.getInspectorMetrics(cols, rows, this.inspector.fullView);
+      this.syncInspectorLines(innerW);
+
+      if (
+        ev.action === "press" &&
+        this.inspector.fullView &&
+        ev.y === startY
+      ) {
+        const backBtnWidth = 13; // " ← Esc: Back "
+        const backRightEdge = startX + modalW - 2;
+        const backLeftEdge = backRightEdge - backBtnWidth;
+        if (ev.x >= backLeftEdge && ev.x <= backRightEdge) {
+          this.inspector = null;
+          this.scheduleRender(true);
+          return;
+        }
+      }
+
       if (ev.action === "wheelUp") {
         this.inspector.scrollTop = Math.max(
           0,
@@ -1029,7 +1284,7 @@ export class TailLogsApp {
         this.scheduleRender(true);
       } else if (ev.action === "wheelDown") {
         this.inspector.scrollTop = Math.min(
-          Math.max(0, this.inspector.lines.length - modalBodyH),
+          Math.max(0, this.inspector.lines.length - bodyH),
           this.inspector.scrollTop + 3,
         );
         this.scheduleRender(true);
@@ -1339,6 +1594,7 @@ export class TailLogsApp {
     const filtered = this.getFilteredEntries(pane);
     pane.selectedIndex = Math.max(0, filtered.length - 1);
     pane.scrollTop = Math.max(0, filtered.length - bodyHeight);
+    pane.scrollRowOffset = 0;
     this.scheduleRender(true);
   }
 
@@ -1352,6 +1608,7 @@ export class TailLogsApp {
       const filtered = this.getFilteredEntries(p);
       p.selectedIndex = Math.max(0, filtered.length - 1);
       p.scrollTop = Math.max(0, filtered.length - bh);
+      p.scrollRowOffset = 0;
     }
     this.scheduleRender(true);
   }
@@ -1365,28 +1622,59 @@ export class TailLogsApp {
     const filtered = this.getFilteredEntries(pane);
     if (filtered.length === 0) return;
 
-    const maxIdx = filtered.length - 1;
-    const nextSelected = Math.max(
-      0,
-      Math.min(maxIdx, pane.selectedIndex + delta),
+    if (this.wrapLines) {
+      const paneIdx = this.panes.indexOf(pane);
+      const innerW = this.getPaneInnerWidth(paneIdx);
+      const getRowCount = (idx: number) =>
+        this.getWrappedEntryRows(filtered[idx], idx, innerW).length;
+      const next = scrollWrapped(
+        {
+          selectedIndex: pane.selectedIndex,
+          scrollTop: pane.scrollTop,
+          scrollRowOffset: pane.scrollRowOffset,
+        },
+        delta,
+        filtered.length,
+        bodyHeight,
+        getRowCount,
+      );
+      pane.selectedIndex = next.selectedIndex;
+      pane.scrollTop = next.scrollTop;
+      pane.scrollRowOffset = next.scrollRowOffset;
+
+      const atBottom = isAtWrappedBottom(
+        next,
+        filtered.length,
+        bodyHeight,
+        getRowCount,
+      );
+      pane.autoFollow = nextAutoFollowAfterScroll(
+        delta,
+        atBottom,
+        pane.paused,
+      );
+
+      this.scheduleRender(true);
+      return;
+    }
+
+    const next = scrollUnwrapped(
+      {
+        selectedIndex: pane.selectedIndex,
+        scrollTop: pane.scrollTop,
+      },
+      delta,
+      filtered.length,
+      bodyHeight,
     );
-    pane.selectedIndex = nextSelected;
-
-    // Keep selectedIndex visible inside [scrollTop, scrollTop + bodyHeight - 1]
-    if (pane.selectedIndex < pane.scrollTop) {
-      pane.scrollTop = pane.selectedIndex;
-    } else if (pane.selectedIndex >= pane.scrollTop + bodyHeight) {
-      pane.scrollTop = pane.selectedIndex - bodyHeight + 1;
-    }
-
-    const maxScroll = Math.max(0, filtered.length - bodyHeight);
-    pane.scrollTop = Math.max(0, Math.min(maxScroll, pane.scrollTop));
-
-    if (delta < 0) {
-      pane.autoFollow = false;
-    } else if (pane.selectedIndex >= maxIdx && !pane.paused) {
-      pane.autoFollow = true;
-    }
+    pane.selectedIndex = next.selectedIndex;
+    pane.scrollTop = next.scrollTop;
+    pane.scrollRowOffset = 0;
+    pane.autoFollow = nextAutoFollowAfterScroll(
+      delta,
+      next.isAtBottom,
+      pane.paused,
+    );
 
     this.scheduleRender(true);
   }
@@ -1404,15 +1692,31 @@ export class TailLogsApp {
     for (let step = 1; step <= total; step++) {
       const candidate = (idx + direction * step + total) % total;
       if (filtered[candidate].level === "error") {
-        pane.selectedIndex = candidate;
         pane.autoFollow = false;
-        pane.scrollTop = Math.max(
-          0,
-          Math.min(
-            Math.max(0, total - bodyHeight),
-            candidate - Math.floor(bodyHeight / 2),
-          ),
-        );
+        if (this.wrapLines) {
+          const paneIdx = this.panes.indexOf(pane);
+          const innerW = this.getPaneInnerWidth(paneIdx);
+          const next = centerWrappedEntry(
+            candidate,
+            total,
+            bodyHeight,
+            (i) =>
+              this.getWrappedEntryRows(filtered[i], i, innerW).length,
+          );
+          pane.selectedIndex = next.selectedIndex;
+          pane.scrollTop = next.scrollTop;
+          pane.scrollRowOffset = next.scrollRowOffset;
+        } else {
+          pane.selectedIndex = candidate;
+          pane.scrollTop = Math.max(
+            0,
+            Math.min(
+              Math.max(0, total - bodyHeight),
+              candidate - Math.floor(bodyHeight / 2),
+            ),
+          );
+          pane.scrollRowOffset = 0;
+        }
         this.scheduleRender(true);
         return;
       }
@@ -1514,22 +1818,26 @@ export class TailLogsApp {
   private openInspectorForEntry(
     paneLabel: string,
     entry: LogEntry,
+    fullView = false,
   ): void {
-    const cols = process.stdout.columns || 80;
-    const modalWidth = Math.max(40, Math.min(cols - 6, 120));
-    const innerWidth = modalWidth - 4;
+    const cols = Math.max(40, process.stdout.columns || 80);
+    const rows = Math.max(10, process.stdout.rows || 24);
+    const { innerW } = this.getInspectorMetrics(cols, rows, fullView);
 
     const rawLines = formatEntryForInspector(entry);
     const wrapped: string[] = [];
     for (const line of rawLines) {
-      wrapped.push(...wrapLine(line, innerWidth));
+      wrapped.push(...wrapLine(line, innerW));
     }
 
     this.inspector = {
       paneLabel,
       entry,
+      rawLines,
       lines: wrapped,
+      wrappedWidth: innerW,
       scrollTop: 0,
+      fullView,
     };
     this.scheduleRender(true);
   }
@@ -1561,6 +1869,7 @@ export class TailLogsApp {
     pane.entries = [];
     pane.pausedNewCount = 0;
     pane.scrollTop = 0;
+    pane.scrollRowOffset = 0;
     pane.selectedIndex = 0;
     pane.autoFollow = !pane.paused;
     this.scheduleRender(true);
@@ -1571,10 +1880,12 @@ export class TailLogsApp {
       pane.entries = [];
       pane.pausedNewCount = 0;
       pane.scrollTop = 0;
+      pane.scrollRowOffset = 0;
       pane.selectedIndex = 0;
       pane.autoFollow = !pane.paused;
     }
     this.mergedScrollTop = 0;
+    this.mergedScrollRowOffset = 0;
     this.mergedSelectedIndex = 0;
     this.mergedPausedNewCount = 0;
     this.mergedAutoFollow = !this.mergedPaused;
@@ -1675,38 +1986,74 @@ export class TailLogsApp {
     return items;
   }
 
+  private getMergedTextWidth(innerW?: number): number {
+    const w =
+      innerW ??
+      Math.max(1, Math.max(40, process.stdout.columns || 80) - 2);
+    const maxLabelLen = Math.min(
+      22,
+      Math.max(6, ...this.panes.map((p) => p.label.length)),
+    );
+    const prefixWidth = maxLabelLen + 3; // "[label] "
+    return Math.max(8, w - prefixWidth);
+  }
+
   private scrollMerged(delta: number, bodyHeight: number): void {
     const items = this.getMergedItems();
     if (items.length === 0) return;
 
-    const maxIdx = items.length - 1;
-    this.mergedSelectedIndex = Math.max(
-      0,
-      Math.min(maxIdx, this.mergedSelectedIndex + delta),
-    );
-    if (this.mergedSelectedIndex < this.mergedScrollTop) {
-      this.mergedScrollTop = this.mergedSelectedIndex;
-    } else if (
-      this.mergedSelectedIndex >=
-      this.mergedScrollTop + bodyHeight
-    ) {
-      this.mergedScrollTop =
-        this.mergedSelectedIndex - bodyHeight + 1;
-    }
-    const maxScroll = Math.max(0, items.length - bodyHeight);
-    this.mergedScrollTop = Math.max(
-      0,
-      Math.min(maxScroll, this.mergedScrollTop),
-    );
+    if (this.wrapLines) {
+      const textWidth = this.getMergedTextWidth();
+      const getRowCount = (idx: number) =>
+        wrapLine(items[idx].entry.raw.replace(/\t/g, "  "), textWidth)
+          .length;
+      const next = scrollWrapped(
+        {
+          selectedIndex: this.mergedSelectedIndex,
+          scrollTop: this.mergedScrollTop,
+          scrollRowOffset: this.mergedScrollRowOffset,
+        },
+        delta,
+        items.length,
+        bodyHeight,
+        getRowCount,
+      );
+      this.mergedSelectedIndex = next.selectedIndex;
+      this.mergedScrollTop = next.scrollTop;
+      this.mergedScrollRowOffset = next.scrollRowOffset;
 
-    if (delta < 0) {
-      this.mergedAutoFollow = false;
-    } else if (
-      this.mergedSelectedIndex >= maxIdx &&
-      !this.mergedPaused
-    ) {
-      this.mergedAutoFollow = true;
+      const atBottom = isAtWrappedBottom(
+        next,
+        items.length,
+        bodyHeight,
+        getRowCount,
+      );
+      this.mergedAutoFollow = nextAutoFollowAfterScroll(
+        delta,
+        atBottom,
+        this.mergedPaused,
+      );
+      this.scheduleRender(true);
+      return;
     }
+
+    const next = scrollUnwrapped(
+      {
+        selectedIndex: this.mergedSelectedIndex,
+        scrollTop: this.mergedScrollTop,
+      },
+      delta,
+      items.length,
+      bodyHeight,
+    );
+    this.mergedSelectedIndex = next.selectedIndex;
+    this.mergedScrollTop = next.scrollTop;
+    this.mergedScrollRowOffset = 0;
+    this.mergedAutoFollow = nextAutoFollowAfterScroll(
+      delta,
+      next.isAtBottom,
+      this.mergedPaused,
+    );
     this.scheduleRender(true);
   }
 
@@ -1717,6 +2064,7 @@ export class TailLogsApp {
     const items = this.getMergedItems();
     this.mergedSelectedIndex = Math.max(0, items.length - 1);
     this.mergedScrollTop = Math.max(0, items.length - bodyHeight);
+    this.mergedScrollRowOffset = 0;
     this.scheduleRender(true);
   }
 
@@ -1735,15 +2083,33 @@ export class TailLogsApp {
         items[candidate].entry.level === "error" &&
         !items[candidate].entry.isMarker
       ) {
-        this.mergedSelectedIndex = candidate;
         this.mergedAutoFollow = false;
-        this.mergedScrollTop = Math.max(
-          0,
-          Math.min(
-            Math.max(0, total - bodyHeight),
-            candidate - Math.floor(bodyHeight / 2),
-          ),
-        );
+        if (this.wrapLines) {
+          const textWidth = this.getMergedTextWidth();
+          const next = centerWrappedEntry(
+            candidate,
+            total,
+            bodyHeight,
+            (i) =>
+              wrapLine(
+                items[i].entry.raw.replace(/\t/g, "  "),
+                textWidth,
+              ).length,
+          );
+          this.mergedSelectedIndex = next.selectedIndex;
+          this.mergedScrollTop = next.scrollTop;
+          this.mergedScrollRowOffset = next.scrollRowOffset;
+        } else {
+          this.mergedSelectedIndex = candidate;
+          this.mergedScrollTop = Math.max(
+            0,
+            Math.min(
+              Math.max(0, total - bodyHeight),
+              candidate - Math.floor(bodyHeight / 2),
+            ),
+          );
+          this.mergedScrollRowOffset = 0;
+        }
         this.scheduleRender(true);
         return;
       }
@@ -1754,6 +2120,13 @@ export class TailLogsApp {
   private getPaneBodyHeight(paneIndex: number): number {
     const rect = this.lastRects[paneIndex];
     return rect ? Math.max(1, rect.height - 2) : 10;
+  }
+
+  private getPaneInnerWidth(paneIndex: number): number {
+    const rect = this.lastRects[paneIndex];
+    return rect
+      ? Math.max(1, rect.width - 2)
+      : Math.max(1, Math.max(40, process.stdout.columns || 80) - 2);
   }
 
   private scheduleRender(immediate = false): void {
@@ -1916,7 +2289,10 @@ export class TailLogsApp {
 
     // Keep autoFollow pinned to bottom without clobbering a clicked line's selection
     if (pane.autoFollow && !pane.paused) {
-      pane.scrollTop = Math.max(0, totalFiltered - bodyH);
+      if (!this.wrapLines) {
+        pane.scrollTop = Math.max(0, totalFiltered - bodyH);
+        pane.scrollRowOffset = 0;
+      }
       pane.selectedIndex = Math.max(
         0,
         Math.min(Math.max(0, totalFiltered - 1), pane.selectedIndex),
@@ -1926,10 +2302,16 @@ export class TailLogsApp {
         0,
         Math.min(Math.max(0, totalFiltered - 1), pane.selectedIndex),
       );
-      pane.scrollTop = Math.max(
-        0,
-        Math.min(Math.max(0, totalFiltered - bodyH), pane.scrollTop),
-      );
+      if (!this.wrapLines) {
+        pane.scrollTop = Math.max(
+          0,
+          Math.min(
+            Math.max(0, totalFiltered - bodyH),
+            pane.scrollTop,
+          ),
+        );
+        pane.scrollRowOffset = 0;
+      }
     }
 
     const buf: string[] = [];
@@ -2258,80 +2640,74 @@ export class TailLogsApp {
     const total = filtered.length;
     if (total === 0) return [];
 
+    const rowCache = new Map<
+      number,
+      Array<{
+        entryIdx: number;
+        entry: LogEntry;
+        text: string;
+        suffix: string;
+      }>
+    >();
+    const getRows = (idx: number) => {
+      let cached = rowCache.get(idx);
+      if (!cached) {
+        cached = this.getWrappedEntryRows(filtered[idx], idx, width);
+        rowCache.set(idx, cached);
+      }
+      return cached;
+    };
+    const getRowCount = (idx: number) => getRows(idx).length;
+
     // Pin bottom of last entry when auto-following
     if (pane.autoFollow && !pane.paused) {
-      const collected: Array<{
-        entryIdx: number;
-        entry: LogEntry;
-        text: string;
-        suffix: string;
-      }> = [];
-      let firstIdx = total - 1;
-      for (
-        let idx = total - 1;
-        idx >= 0 && collected.length < bodyH;
-        idx--
-      ) {
-        const entryRows = this.getWrappedEntryRows(
-          filtered[idx],
-          idx,
-          width,
-        );
-        collected.unshift(...entryRows);
-        firstIdx = idx;
-      }
-      const sliced =
-        collected.length > bodyH
-          ? collected.slice(collected.length - bodyH)
-          : collected;
-      pane.scrollTop =
-        sliced.length > 0 ? sliced[0].entryIdx : firstIdx;
-      return sliced;
+      const topPos = computeWrappedBottomTopPos(
+        total,
+        bodyH,
+        getRowCount,
+      );
+      pane.scrollTop = topPos.entryIdx;
+      pane.scrollRowOffset = topPos.rowOffset;
+    } else {
+      const next = ensureSelectedVisibleInWrappedWindow(
+        {
+          selectedIndex: pane.selectedIndex,
+          scrollTop: pane.scrollTop,
+          scrollRowOffset: pane.scrollRowOffset,
+        },
+        total,
+        bodyH,
+        getRowCount,
+      );
+      pane.selectedIndex = next.selectedIndex;
+      pane.scrollTop = next.scrollTop;
+      pane.scrollRowOffset = next.scrollRowOffset;
     }
 
-    // Ensure selectedIndex is within [scrollTop, ...] visible window
-    if (pane.selectedIndex < pane.scrollTop) {
-      pane.scrollTop = pane.selectedIndex;
-    }
-
-    const collectFrom = (startIdx: number) => {
-      const out: Array<{
-        entryIdx: number;
-        entry: LogEntry;
-        text: string;
-        suffix: string;
-      }> = [];
-      let lastIncluded = startIdx - 1;
-      for (
-        let idx = startIdx;
-        idx < total && out.length < bodyH;
-        idx++
-      ) {
-        const entryRows = this.getWrappedEntryRows(
-          filtered[idx],
-          idx,
-          width,
-        );
-        out.push(...entryRows);
-        lastIncluded = idx;
-      }
-      return {
-        rows: out.slice(0, bodyH),
-        lastIncluded,
-      };
-    };
-
-    let result = collectFrom(pane.scrollTop);
-    // If selectedIndex is below the current wrapped viewport, advance scrollTop until it fits
-    while (
-      pane.selectedIndex > result.lastIncluded &&
-      pane.scrollTop < pane.selectedIndex
+    const out: Array<{
+      entryIdx: number;
+      entry: LogEntry;
+      text: string;
+      suffix: string;
+    }> = [];
+    for (
+      let idx = pane.scrollTop;
+      idx < total && out.length < bodyH;
+      idx++
     ) {
-      pane.scrollTop += 1;
-      result = collectFrom(pane.scrollTop);
+      const entryRows = getRows(idx);
+      const startRow =
+        idx === pane.scrollTop ? pane.scrollRowOffset : 0;
+      for (
+        let r = startRow;
+        r < entryRows.length && out.length < bodyH;
+        r++
+      ) {
+        out.push(entryRows[r]);
+      }
     }
 
-    return result.rows;
+    return out;
   }
 
   private formatUnwrappedRow(
@@ -2497,17 +2873,23 @@ export class TailLogsApp {
     const total = items.length;
 
     if (this.mergedAutoFollow && !this.mergedPaused) {
-      this.mergedScrollTop = Math.max(0, total - bodyH);
+      if (!this.wrapLines) {
+        this.mergedScrollTop = Math.max(0, total - bodyH);
+        this.mergedScrollRowOffset = 0;
+      }
       this.mergedSelectedIndex = Math.max(0, total - 1);
     } else {
       this.mergedSelectedIndex = Math.max(
         0,
         Math.min(Math.max(0, total - 1), this.mergedSelectedIndex),
       );
-      this.mergedScrollTop = Math.max(
-        0,
-        Math.min(Math.max(0, total - bodyH), this.mergedScrollTop),
-      );
+      if (!this.wrapLines) {
+        this.mergedScrollTop = Math.max(
+          0,
+          Math.min(Math.max(0, total - bodyH), this.mergedScrollTop),
+        );
+        this.mergedScrollRowOffset = 0;
+      }
     }
 
     const buf: string[] = [];
@@ -2599,8 +2981,11 @@ export class TailLogsApp {
       const prefixWidth = maxLabelLen + 3; // "[label] "
 
       if (this.wrapLines) {
-        const textWidth = Math.max(8, innerW - prefixWidth);
+        const textWidth = this.getMergedTextWidth(innerW);
+        const rowCache = new Map<number, typeof visualRows>();
         const buildItemRows = (idx: number) => {
+          let cached = rowCache.get(idx);
+          if (cached) return cached;
           const item = items[idx];
           const rawSingle = item.entry.raw.replace(/\t/g, "  ");
           const suffix =
@@ -2608,55 +2993,61 @@ export class TailLogsApp {
               ? ` [+${item.entry.continuation.length} lines]`
               : "";
           const wrapped = wrapLine(rawSingle, textWidth);
-          return wrapped.map((text, wi) => ({
+          cached = wrapped.map((text, wi) => ({
             itemIdx: idx,
             item,
             text,
             suffix: wi === wrapped.length - 1 ? suffix : "",
             showPrefix: wi === 0,
           }));
+          rowCache.set(idx, cached);
+          return cached;
         };
+        const getRowCount = (idx: number) =>
+          buildItemRows(idx).length;
 
         if (this.mergedAutoFollow && !this.mergedPaused) {
-          for (
-            let idx = total - 1;
-            idx >= 0 && visualRows.length < bodyH;
-            idx--
-          ) {
-            visualRows.unshift(...buildItemRows(idx));
-          }
-          if (visualRows.length > bodyH) {
-            visualRows.splice(0, visualRows.length - bodyH);
-          }
-          this.mergedScrollTop =
-            visualRows.length > 0 ? visualRows[0].itemIdx : 0;
+          const topPos = computeWrappedBottomTopPos(
+            total,
+            bodyH,
+            getRowCount,
+          );
+          this.mergedScrollTop = topPos.entryIdx;
+          this.mergedScrollRowOffset = topPos.rowOffset;
           this.mergedSelectedIndex = total - 1;
         } else {
-          if (this.mergedSelectedIndex < this.mergedScrollTop) {
-            this.mergedScrollTop = this.mergedSelectedIndex;
-          }
-          const collectFrom = (start: number) => {
-            const out: typeof visualRows = [];
-            let lastIdx = start - 1;
-            for (
-              let idx = start;
-              idx < total && out.length < bodyH;
-              idx++
-            ) {
-              out.push(...buildItemRows(idx));
-              lastIdx = idx;
-            }
-            return { rows: out.slice(0, bodyH), lastIdx };
-          };
-          let res = collectFrom(this.mergedScrollTop);
-          while (
-            this.mergedSelectedIndex > res.lastIdx &&
-            this.mergedScrollTop < this.mergedSelectedIndex
+          const next = ensureSelectedVisibleInWrappedWindow(
+            {
+              selectedIndex: this.mergedSelectedIndex,
+              scrollTop: this.mergedScrollTop,
+              scrollRowOffset: this.mergedScrollRowOffset,
+            },
+            total,
+            bodyH,
+            getRowCount,
+          );
+          this.mergedSelectedIndex = next.selectedIndex;
+          this.mergedScrollTop = next.scrollTop;
+          this.mergedScrollRowOffset = next.scrollRowOffset;
+        }
+
+        for (
+          let idx = this.mergedScrollTop;
+          idx < total && visualRows.length < bodyH;
+          idx++
+        ) {
+          const itemRows = buildItemRows(idx);
+          const startRow =
+            idx === this.mergedScrollTop
+              ? this.mergedScrollRowOffset
+              : 0;
+          for (
+            let r = startRow;
+            r < itemRows.length && visualRows.length < bodyH;
+            r++
           ) {
-            this.mergedScrollTop += 1;
-            res = collectFrom(this.mergedScrollTop);
+            visualRows.push(itemRows[r]);
           }
-          visualRows.push(...res.rows);
         }
       } else {
         for (let row = 0; row < bodyH; row++) {
@@ -2827,9 +3218,11 @@ export class TailLogsApp {
 
     const hints = this.searchFocused
       ? " [SEARCH] Type to filter (!term excludes)  |  Ctrl+R: regex  |  Ctrl+U: clear  |  Enter/Esc: done"
-      : this.zoomedPaneIndex !== null
-        ? " [FULL TAB] Esc or f: back to split  |  /:search  ↑↓←→:scroll  W:wrap  b:bottom  Space:pause  m:mark  s:export  Enter:inspect  ?:help  q:quit"
-        : " /:search(!excl)  f:full-tab  ↑↓←→:scroll  W:wrap  b/B:bottom  Space:pause  m:mark  c/C:clear  M:merge  s/S:export  o:notify  ?:help  q:quit";
+      : this.inspector
+        ? " [ENTRY VIEW] ← or Esc: back to logs  |  ↑↓/j/k:scroll  PgUp/PgDn  g/G:top/bottom  y:copy"
+        : this.zoomedPaneIndex !== null
+          ? " [FULL TAB] Esc or f: back to split  |  /:search  ↑↓←→:scroll  W:wrap  b:bottom  Space:pause  m:mark  s:export  Enter:inspect  ?:help  q:quit"
+          : " /:search(!excl)  f:full-tab  ↑↓←→:scroll  W:wrap  b/B:bottom  Space:pause  m:mark  c/C:clear  M:merge  s/S:export  o:notify  ?:help  q:quit";
 
     return (
       moveTo(rows, 1) +
@@ -2842,12 +3235,9 @@ export class TailLogsApp {
 
   private renderInspectorModal(cols: number, rows: number): string {
     if (!this.inspector) return "";
-    const modalW = Math.max(40, Math.min(cols - 4, 120));
-    const modalH = Math.max(8, rows - 4);
-    const startX = Math.max(1, Math.floor((cols - modalW) / 2) + 1);
-    const startY = Math.max(1, Math.floor((rows - modalH) / 2) + 1);
-    const innerW = modalW - 4;
-    const bodyH = modalH - 4;
+    const { startX, startY, modalW, modalH, innerW, bodyH } =
+      this.getInspectorMetrics(cols, rows, this.inspector.fullView);
+    this.syncInspectorLines(innerW);
 
     const lines = this.inspector.lines;
     const total = lines.length;
@@ -2858,6 +3248,101 @@ export class TailLogsApp {
     );
 
     const out: string[] = [];
+
+    if (this.inspector.fullView) {
+      const borderColor = ANSI.brightCyan;
+      const paneInnerW = Math.max(1, modalW - 2);
+      const extraTag =
+        this.inspector.entry.continuation.length > 0
+          ? ` (+${this.inspector.entry.continuation.length} lines)`
+          : "";
+      const titlePlain = ` ${this.inspector.paneLabel} [${this.inspector.entry.level.toUpperCase()}]${extraTag} `;
+      const backBtnPlain = " ← Esc: Back ";
+      const showBackBtn =
+        titlePlain.length + backBtnPlain.length + 2 <= paneInnerW;
+      const backBtnReserve = showBackBtn
+        ? backBtnPlain.length + 1
+        : 0;
+      const titleTrunc = truncatePlain(
+        titlePlain,
+        Math.max(1, paneInnerW - backBtnReserve),
+      );
+      const backBtnRendered = showBackBtn
+        ? `${ANSI.bgYellow}${ANSI.black}${ANSI.bold}${backBtnPlain}${ANSI.reset}${borderColor}─`
+        : "";
+
+      out.push(
+        moveTo(startY, startX) +
+          borderColor +
+          "┌" +
+          ANSI.bold +
+          ANSI.brightWhite +
+          titleTrunc +
+          ANSI.reset +
+          borderColor +
+          "─".repeat(
+            Math.max(
+              0,
+              paneInnerW - titleTrunc.length - backBtnReserve,
+            ),
+          ) +
+          backBtnRendered +
+          "┐" +
+          ANSI.reset,
+      );
+
+      for (let r = 0; r < bodyH; r++) {
+        const lineIdx = this.inspector.scrollTop + r;
+        const text = lineIdx < total ? lines[lineIdx] : "";
+        const color =
+          this.inspector.entry.level === "error" &&
+          r === 0 &&
+          this.inspector.scrollTop === 0
+            ? ANSI.brightRed
+            : text.trimStart().startsWith("#") ||
+                text.trimStart().startsWith("at ")
+              ? ANSI.yellow
+              : ANSI.white;
+
+        out.push(
+          moveTo(startY + 1 + r, startX) +
+            borderColor +
+            "│ " +
+            color +
+            fitPlain(text, innerW) +
+            ANSI.reset +
+            borderColor +
+            " │" +
+            ANSI.reset,
+        );
+      }
+
+      const startLine = total > 0 ? this.inspector.scrollTop + 1 : 0;
+      const endLine = Math.min(
+        total,
+        this.inspector.scrollTop + bodyH,
+      );
+      const posInfo = ` Lines ${startLine}-${endLine} of ${total}  |  ↑↓:scroll  y:copy  ←/Esc:back `;
+      const posTrunc = truncatePlain(
+        posInfo,
+        Math.max(0, paneInnerW - 1),
+      );
+      out.push(
+        moveTo(startY + modalH - 1, startX) +
+          borderColor +
+          "└─" +
+          ANSI.gray +
+          posTrunc +
+          ANSI.reset +
+          borderColor +
+          "─".repeat(Math.max(0, paneInnerW - 1 - posTrunc.length)) +
+          "┘" +
+          ANSI.reset,
+      );
+
+      return out.join("");
+    }
+
     const title = ` Inspect Entry #${this.inspector.entry.id} (${this.inspector.paneLabel}) [${this.inspector.entry.level.toUpperCase()}] `;
     const titleTrunc = truncatePlain(title, modalW - 4);
 
@@ -2902,7 +3387,7 @@ export class TailLogsApp {
       );
     }
 
-    const posInfo = ` Lines ${this.inspector.scrollTop + 1}-${Math.min(total, this.inspector.scrollTop + bodyH)} of ${total}  |  ↑↓:scroll  y:copy  Esc:close `;
+    const posInfo = ` Lines ${this.inspector.scrollTop + 1}-${Math.min(total, this.inspector.scrollTop + bodyH)} of ${total}  |  ↑↓:scroll  y:copy  ←/Esc:close `;
     out.push(
       moveTo(startY + modalH - 2, startX) +
         ANSI.bgBlack +
@@ -2932,7 +3417,7 @@ export class TailLogsApp {
       "Navigation & Panes",
       "  Tab / Shift+Tab / 1-9    Switch active pane (or click with mouse)",
       "  ↑/↓ or j/k / MouseWheel  Scroll vertically inside pane",
-      "  ←/→ (Shift: fast) / 0    Scroll sideways / reset horizontal scroll",
+      "  ←/→ (Shift: fast) / 0    Scroll sideways (in WRAP: → expands stacktrace, ←/Esc returns)",
       "  W (Shift+W)              Toggle multi-line text wrapping ON / OFF",
       "  PgUp / PgDn              Scroll full page",
       "  g / b (or G, End)        Jump to top / scroll to bottom (resumes tail)",

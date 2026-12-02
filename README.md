@@ -137,7 +137,8 @@ Multi-line stack traces (PHP/Laravel `#0 ...`, Node `at ...`, etc.)
 are automatically grouped with their parent log entry and shown with a
 compact `[+N lines]` badge. Press **`Enter`** on any line to open the
 Inspector Modal with pretty-printed JSON and the full scrollable stack
-trace:
+trace, or press **`→`** in wrap mode on a multi-line entry to expand
+it into a full-tab entry view (**`←`** or **`Esc`** to return):
 
 ![tail-logs inspector modal](docs/screenshot-inspector.svg)
 
@@ -194,7 +195,7 @@ trace:
 | **Insert request marker across all panes**        | `m`                                                                                            |
 | **Clear screen buffer** _(does not modify files)_ | `c` (active pane), `C` (all panes)                                                             |
 | **Jump to next / previous ERROR**                 | `n` / `N` (or `]` / `[`), `x` resets error counter                                             |
-| **Inspect full entry (JSON & stack trace)**       | `Enter`                                                                                        |
+| **Inspect full entry (JSON & stack trace)**       | `Enter` (modal), or `→` in wrap mode for full-tab stack trace (`←`/`Esc` to return)            |
 | **Copy UUID / text / full log line**              | Double-click token, drag to select, `y`, `Cmd+C`, or click `Copy`                              |
 | **Export filtered logs to `.log` file**           | `s` (active pane / merged), `S` (all panes)                                                    |
 | **Toggle macOS error notifications** _(saved)_    | `o`                                                                                            |
