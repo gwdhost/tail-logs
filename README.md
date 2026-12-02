@@ -1,6 +1,6 @@
 # `tail-logs`
 
-A fast, zero-dependency split-pane CLI log tailer for **local files**
+A fast, single-binary split-pane CLI log tailer for **local files**
 and **Docker containers** — built for both **humans** (interactive
 new-tab TUI) and **AI coding agents** (bounded JSON queries + built-in
 MCP server).
@@ -37,26 +37,50 @@ wizard), run `tail-logs`, and get:
 
 ## Installation
 
-Requires **Node.js >= 20** (or **Bun**). Zero runtime dependencies.
+`tail-logs` is a single native binary (written in Rust) with no runtime
+dependencies. Prebuilt binaries are available for macOS (Apple
+Silicon & Intel), Linux (x64 & arm64, statically linked), and Windows
+(x64).
+
+**Homebrew** (macOS & Linux):
+
+```bash
+brew install gwdhost/tap/tail-logs
+```
+
+**Shell installer** (macOS & Linux, installs to `~/.local/bin`):
+
+```bash
+curl -fsSL https://github.com/gwdhost/tail-logs/releases/latest/download/tail-logs-installer.sh | sh
+```
+
+**PowerShell installer** (Windows):
+
+```powershell
+irm https://github.com/gwdhost/tail-logs/releases/latest/download/tail-logs-installer.ps1 | iex
+```
+
+Set `TAIL_LOGS_INSTALL_DIR` to change the install directory, or
+`TAIL_LOGS_VERSION=1.3.0` to pin a version.
+
+**npm / npx** (downloads the matching native binary as an optional
+dependency; Node.js is only used to launch it):
 
 ```bash
 npm install -g tail-logs
-```
-
-Or run without installing globally:
-
-```bash
 npx tail-logs
 ```
 
-Or install from source:
+**Cargo** (build from source):
 
 ```bash
-git clone https://github.com/gwdhost/tail-logs.git
-cd tail-logs
-npm install
-npm run link:global
+cargo install tail-logs --locked
+# or the latest main branch:
+cargo install --git https://github.com/gwdhost/tail-logs --locked
 ```
+
+Archives and checksums for every platform are also attached to each
+[GitHub Release](https://github.com/gwdhost/tail-logs/releases).
 
 Verify installation:
 
@@ -70,6 +94,10 @@ Upgrade to the latest version anytime:
 tail-logs update          # or: tail-logs upgrade
 tail-logs update --check  # check if a newer version is available without installing
 ```
+
+`tail-logs update` detects how it was installed (Homebrew, the
+shell/PowerShell installer, npm/pnpm/yarn/bun, Cargo, or a git
+checkout) and runs the matching upgrade command.
 
 ---
 
@@ -167,9 +195,10 @@ it into a full-tab entry view (**`←`** or **`Esc`** to return):
   `────────── MARK HH:MM:SS ──────────` divider across every pane
   right before you trigger an HTTP request or job (markers stay
   visible even with active filters).
-- **Auto-Reconnect & Log Rotation** — uses `tail -F` for log rotation
-  and automatically reconnects with exponential backoff when a Docker
-  container restarts, showing live `● LIVE`, `⏸ PAUSED +N`,
+- **Auto-Reconnect & Log Rotation** — follows local files natively
+  (including rotation and truncation, on every OS) and automatically
+  reconnects with exponential backoff when a Docker container
+  restarts, showing live `● LIVE`, `⏸ PAUSED +N`,
   `↻ RECONNECT`, or `✕ STOPPED` badges.
 - **Persistent Preferences** — line wrap (`W`) and macOS desktop error
   notifications (`o`) are remembered across sessions in
@@ -270,12 +299,33 @@ Add it to Cursor's `.cursor/mcp.json`:
 
 ## Development
 
+Requires a stable Rust toolchain (1.91+, install via
+[rustup](https://rustup.rs)).
+
 ```bash
-npm install
-npm run build     # Compile TypeScript -> dist/
-npm test          # Build & run unit test suite (node:test)
-npm run dev       # Run directly with Bun
+cargo run -- --here          # Run the viewer from source
+cargo test                   # Unit tests + CLI/MCP integration tests
+cargo clippy --all-targets   # Lints
+cargo fmt                    # Format
+cargo build --release        # Optimized binary in target/release/tail-logs
 ```
+
+`node bin/tail-logs.js` runs the npm launcher against a local
+`target/release` (or `target/debug`) build, or against any binary set
+in `TAIL_LOGS_BINARY`.
+
+### Releasing
+
+1. Bump `version` in both `Cargo.toml` and `package.json` (keep
+   `optionalDependencies` in sync with `node scripts/npm-packages.mjs --sync-only`).
+2. Commit, then push a matching tag: `git tag v1.4.0 && git push --tags`.
+
+The `Release` workflow builds binaries for all five targets, creates
+the GitHub Release (archives, checksums, installers), publishes the
+`@tail-logs/*` platform packages and the `tail-logs` npm wrapper,
+updates the `gwdhost/homebrew-tap` formula (needs
+`HOMEBREW_TAP_TOKEN`), and publishes to crates.io (needs
+`CARGO_REGISTRY_TOKEN`).
 
 ## License
 

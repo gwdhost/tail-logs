@@ -1,6 +1,7 @@
 node_modules/
 dist/
 target/
-npm/*/bin/
+artifacts/
+npm/
 .DS_Store
 *.log

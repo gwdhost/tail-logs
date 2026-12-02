@@ -10,7 +10,7 @@ homepage = "https://github.com/gwdhost/tail-logs#readme"
 readme = "README.md"
 keywords = ["logs", "tail", "docker", "tui", "mcp"]
 categories = ["command-line-utilities", "development-tools::debugging"]
-include = ["src/**/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
+include = ["/src/**/*.rs", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE"]
 
 [lib]
 name = "tail_logs"
