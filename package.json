@@ -1,6 +1,6 @@
 {
   "name": "tail-logs",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Fast split-pane CLI log tailer for local files and Docker containers",
   "type": "module",
   "bin": {
@@ -17,11 +17,11 @@
     "npm:packages": "node scripts/npm-packages.mjs"
   },
   "optionalDependencies": {
-    "@tail-logs/darwin-arm64": "2.0.0",
-    "@tail-logs/darwin-x64": "2.0.0",
-    "@tail-logs/linux-x64-musl": "2.0.0",
-    "@tail-logs/linux-arm64-musl": "2.0.0",
-    "@tail-logs/win32-x64": "2.0.0"
+    "@tail-logs/darwin-arm64": "2.0.1",
+    "@tail-logs/darwin-x64": "2.0.1",
+    "@tail-logs/linux-x64-musl": "2.0.1",
+    "@tail-logs/linux-arm64-musl": "2.0.1",
+    "@tail-logs/win32-x64": "2.0.1"
   },
   "repository": {
     "type": "git",
