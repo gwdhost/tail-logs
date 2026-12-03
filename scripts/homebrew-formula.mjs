@@ -27,6 +27,13 @@ function asset(target) {
       sha256 "${sha}"`;
 }
 
+function bottleSha(tag) {
+  const file = `tail-logs-${version}.${tag}.bottle.tar.gz`;
+  const sha = sums.get(file);
+  if (!sha) throw new Error(`No checksum for ${file} in ${sumsPath}`);
+  return sha;
+}
+
 process.stdout.write(`# typed: false
 # frozen_string_literal: true
 
@@ -36,6 +43,14 @@ class TailLogs < Formula
   homepage "https://github.com/gwdhost/tail-logs"
   version "${version}"
   license "MIT"
+
+  bottle do
+    root_url "https://github.com/gwdhost/tail-logs/releases/download/v${version}"
+    sha256 cellar: :any_skip_relocation, arm64_monterey: "${bottleSha("arm64_monterey")}"
+    sha256 cellar: :any_skip_relocation, monterey:       "${bottleSha("monterey")}"
+    sha256 cellar: :any_skip_relocation, arm64_linux:    "${bottleSha("arm64_linux")}"
+    sha256 cellar: :any_skip_relocation, x86_64_linux:   "${bottleSha("x86_64_linux")}"
+  end
 
   on_macos do
     on_arm do

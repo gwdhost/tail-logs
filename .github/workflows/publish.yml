@@ -48,14 +48,18 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             os: macos-latest
+            bottle_tag: arm64_monterey
           - target: x86_64-apple-darwin
             os: macos-latest
+            bottle_tag: monterey
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
             cross: true
+            bottle_tag: x86_64_linux
           - target: aarch64-unknown-linux-musl
             os: ubuntu-latest
             cross: true
+            bottle_tag: arm64_linux
           - target: x86_64-pc-windows-msvc
             os: windows-latest
     runs-on: ${{ matrix.os }}
@@ -76,6 +80,8 @@ jobs:
 
       - name: Build
         shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
         run: |
           if [ "${{ matrix.cross }}" = "true" ]; then
             cross build --release --locked --target ${{ matrix.target }}
@@ -85,6 +91,10 @@ jobs:
 
       - name: Package
         shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          BOTTLE_TAG: ${{ matrix.bottle_tag }}
+          COPYFILE_DISABLE: "1"
         run: |
           target="${{ matrix.target }}"
           mkdir -p dist/bin/"$target" dist/archive stage
@@ -102,12 +112,23 @@ jobs:
             archive="tail-logs-$target.tar.gz"
             tar -czf "dist/archive/$archive" -C stage .
           fi
-          cd dist/archive
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "$archive" > "$archive.sha256"
-          else
-            shasum -a 256 "$archive" > "$archive.sha256"
+          if [ -n "$BOTTLE_TAG" ]; then
+            bottle="tail-logs-$VERSION.$BOTTLE_TAG.bottle.tar.gz"
+            bottle_dir="bottle-stage/tail-logs/$VERSION"
+            mkdir -p "$bottle_dir/bin"
+            cp "target/$target/release/$exe" "$bottle_dir/bin/$exe"
+            cp README.md LICENSE "$bottle_dir/"
+            tar -czf "dist/archive/$bottle" -C bottle-stage tail-logs
           fi
+          cd dist/archive
+          for file in *; do
+            [ -f "$file" ] || continue
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$file" > "$file.sha256"
+            else
+              shasum -a 256 "$file" > "$file.sha256"
+            fi
+          done
 
       - uses: actions/upload-artifact@v4
         with:
