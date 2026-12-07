@@ -37,8 +37,8 @@ wizard), run `tail-logs`, and get:
 
 ## Installation
 
-`tail-logs` is a single native binary (written in Rust) with no runtime
-dependencies. Prebuilt binaries are available for macOS (Apple
+`tail-logs` is a single native binary (written in Rust) with no
+runtime dependencies. Prebuilt binaries are available for macOS (Apple
 Silicon & Intel), Linux (x64 & arm64, statically linked), and Windows
 (x64).
 
@@ -137,6 +137,11 @@ tail-logs
     "path": "/var/www/html/storage/logs/laravel.log"
   },
   {
+    "type": "docker",
+    "containers": ["worker-dev", "worker"],
+    "path": "/var/www/html/storage/logs/worker.log"
+  },
+  {
     "type": "docker-logs",
     "container": "nginx",
     "name": "nginx (stdout)"
@@ -149,6 +154,9 @@ Optional fields on any entry:
 - `"name"`: custom display label for the pane header.
 - `"tailLines"`: initial number of lines to load on startup (default:
   `200`).
+- `"containers"` (on `"type": "docker"`): array of candidate container
+  names to use instead of `"container"` — resolves to the first
+  matching container (preferring running containers).
 
 > **Live Config Reload:** `.tail-log.json` is watched while the viewer
 > is running. Adding or removing sources in another terminal (e.g.
@@ -198,8 +206,8 @@ it into a full-tab entry view (**`←`** or **`Esc`** to return):
 - **Auto-Reconnect & Log Rotation** — follows local files natively
   (including rotation and truncation, on every OS) and automatically
   reconnects with exponential backoff when a Docker container
-  restarts, showing live `● LIVE`, `⏸ PAUSED +N`,
-  `↻ RECONNECT`, or `✕ STOPPED` badges.
+  restarts, showing live `● LIVE`, `⏸ PAUSED +N`, `↻ RECONNECT`, or
+  `✕ STOPPED` badges.
 - **Persistent Preferences** — line wrap (`W`) and macOS desktop error
   notifications (`o`) are remembered across sessions in
   `~/.config/tail-logs/prefs.json`.
@@ -317,8 +325,10 @@ in `TAIL_LOGS_BINARY`.
 ### Releasing
 
 1. Bump `version` in both `Cargo.toml` and `package.json` (keep
-   `optionalDependencies` in sync with `node scripts/npm-packages.mjs --sync-only`).
-2. Commit, then push a matching tag: `git tag v1.4.0 && git push --tags`.
+   `optionalDependencies` in sync with
+   `node scripts/npm-packages.mjs --sync-only`).
+2. Commit, then push a matching tag:
+   `git tag v1.4.0 && git push --tags`.
 
 The `Release` workflow builds binaries for all five targets, creates
 the GitHub Release (archives, checksums, installers), publishes the

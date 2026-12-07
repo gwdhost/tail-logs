@@ -59,13 +59,10 @@ fn source_key(config: &LogSourceConfig) -> String {
     match config {
         LogSourceConfig::File { path, .. } => format!("file|{path}"),
         LogSourceConfig::Docker {
-            container,
-            path: Some(path),
-            ..
-        } if !path.is_empty() => format!("docker|{container}|{path}"),
-        LogSourceConfig::Docker { container, .. }
-        | LogSourceConfig::DockerLogs { container, .. } => {
-            format!("docker-logs|{container}")
+            path: Some(path), ..
+        } if !path.is_empty() => format!("docker|{}|{path}", config.containers().join(",")),
+        LogSourceConfig::Docker { .. } | LogSourceConfig::DockerLogs { .. } => {
+            format!("docker-logs|{}", config.containers().join(","))
         }
     }
 }

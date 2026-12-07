@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
@@ -9,13 +9,13 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 
 use crate::config::{LogSourceConfig, get_source_label, get_source_subtitle, load_config};
-use crate::docker::{is_docker_available, list_docker_containers};
+use crate::docker::{is_docker_available, list_docker_containers, pick_matching_container};
 use crate::parser::{
     CompiledFilter, build_case_insensitive_regex, detect_log_level, extract_timestamp,
     is_continuation_line,
 };
 use crate::tailer::{LogSourceStream, StreamEvent, tail_file_text};
-use crate::types::{LogEntry, LogLevel, MinLevel};
+use crate::types::{DockerContainerInfo, LogEntry, LogLevel, MinLevel};
 use crate::util::{now_ms, resolve_path, run_command, shell_quote};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -38,6 +38,8 @@ pub struct SourceStatusInfo {
     pub subtitle: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub containers: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     pub healthy: bool,
@@ -249,12 +251,16 @@ pub fn filter_configured_sources(
     all.iter()
         .filter(|src| {
             let label = get_source_label(src).to_lowercase();
-            let container = src.container().map(str::to_lowercase).unwrap_or_default();
+            let containers: Vec<String> = src
+                .containers()
+                .into_iter()
+                .map(str::to_lowercase)
+                .collect();
             let file_path = src.path().map(str::to_lowercase).unwrap_or_default();
             needles.iter().any(|n| {
                 label == *n
                     || label.contains(n.as_str())
-                    || (!container.is_empty() && container == *n)
+                    || containers.iter().any(|c| c == n)
                     || (!file_path.is_empty() && file_path.contains(n.as_str()))
             })
         })
@@ -305,15 +311,11 @@ pub async fn get_sources_status(cwd: &Path) -> Result<Vec<SourceStatusInfo>, Str
         .any(|s| !matches!(s, LogSourceConfig::File { .. }));
 
     let mut docker_ok = false;
-    let mut container_map: HashMap<String, (bool, String)> = HashMap::new();
+    let mut docker_containers: Vec<DockerContainerInfo> = Vec::new();
     if needs_docker && is_docker_available().await.is_ok() {
         docker_ok = true;
         match list_docker_containers().await {
-            Ok(containers) => {
-                for c in containers {
-                    container_map.insert(c.name, (c.running, c.status));
-                }
-            }
+            Ok(containers) => docker_containers = containers,
             Err(_) => docker_ok = false,
         }
     }
@@ -332,6 +334,7 @@ pub async fn get_sources_status(cwd: &Path) -> Result<Vec<SourceStatusInfo>, Str
                     type_,
                     subtitle,
                     container: None,
+                    containers: None,
                     path: Some(path.clone()),
                     healthy: exists,
                     status: if exists {
@@ -343,17 +346,31 @@ pub async fn get_sources_status(cwd: &Path) -> Result<Vec<SourceStatusInfo>, Str
                 };
             }
 
-            let container = src.container().map(str::to_string);
+            let candidates = src.containers();
+            let containers_list = (candidates.len() > 1)
+                .then(|| candidates.iter().map(|s| (*s).to_string()).collect());
             let path = match src {
                 LogSourceConfig::Docker { path, .. } => path.clone(),
                 _ => None,
             };
-            let (healthy, status) = if !docker_ok {
-                (false, "docker unavailable".to_string())
+            let (container, healthy, status) = if !docker_ok {
+                (
+                    src.container().map(str::to_string),
+                    false,
+                    "docker unavailable".to_string(),
+                )
             } else {
-                match container_map.get(container.as_deref().unwrap_or_default()) {
-                    None => (false, "container not found".to_string()),
-                    Some((running, status)) => (*running, status.clone()),
+                match pick_matching_container(&candidates, &docker_containers) {
+                    None => (
+                        src.container().map(str::to_string),
+                        false,
+                        if candidates.len() > 1 {
+                            format!("no matching container found ({})", candidates.join(", "))
+                        } else {
+                            "container not found".to_string()
+                        },
+                    ),
+                    Some(info) => (Some(info.name.clone()), info.running, info.status.clone()),
                 }
             };
             SourceStatusInfo {
@@ -361,6 +378,7 @@ pub async fn get_sources_status(cwd: &Path) -> Result<Vec<SourceStatusInfo>, Str
                 type_,
                 subtitle,
                 container,
+                containers: containers_list,
                 path,
                 healthy,
                 status,
@@ -369,10 +387,37 @@ pub async fn get_sources_status(cwd: &Path) -> Result<Vec<SourceStatusInfo>, Str
         .collect())
 }
 
+fn resolve_source_container(
+    source: &LogSourceConfig,
+    docker_containers: Option<&Result<Vec<DockerContainerInfo>, String>>,
+) -> Result<String, String> {
+    let candidates = source.containers();
+    if candidates.is_empty() {
+        return Err("No Docker container configured.".to_string());
+    }
+    if candidates.len() == 1 {
+        return Ok(candidates[0].to_string());
+    }
+    let containers = match docker_containers {
+        Some(Ok(list)) => list,
+        Some(Err(err)) => return Err(err.clone()),
+        None => return Ok(candidates[0].to_string()),
+    };
+    pick_matching_container(&candidates, containers)
+        .map(|c| c.name.clone())
+        .ok_or_else(|| {
+            format!(
+                "No matching Docker container found (tried: {})",
+                candidates.join(", ")
+            )
+        })
+}
+
 async fn read_single_source_raw(
     cwd: &Path,
     source: &LogSourceConfig,
     lines: u64,
+    docker_containers: Option<&Result<Vec<DockerContainerInfo>, String>>,
 ) -> Result<String, String> {
     match source {
         LogSourceConfig::File { path, .. } => {
@@ -386,17 +431,13 @@ async fn read_single_source_raw(
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{path}: {e}"))
         }
-        LogSourceConfig::DockerLogs { container, .. }
-        | LogSourceConfig::Docker {
-            container,
-            path: None,
-            ..
-        } => {
+        LogSourceConfig::DockerLogs { .. } | LogSourceConfig::Docker { path: None, .. } => {
+            let container = resolve_source_container(source, docker_containers)?;
             let args = vec![
                 "logs".to_string(),
                 "--tail".to_string(),
                 lines.to_string(),
-                container.clone(),
+                container,
             ];
             let out = run_command("docker", &args, Duration::from_secs(10)).await?;
             let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -408,10 +449,9 @@ async fn read_single_source_raw(
             })
         }
         LogSourceConfig::Docker {
-            container,
-            path: Some(path),
-            ..
+            path: Some(path), ..
         } => {
+            let container = resolve_source_container(source, docker_containers)?;
             let quoted = shell_quote(path);
             let escaped = path.replace('\'', "'\\''");
             let script = format!(
@@ -419,7 +459,7 @@ async fn read_single_source_raw(
             );
             let args = vec![
                 "exec".to_string(),
-                container.clone(),
+                container,
                 "sh".to_string(),
                 "-c".to_string(),
                 script,
@@ -436,13 +476,21 @@ async fn read_sources_concurrently(
     sources: &[LogSourceConfig],
     lines: u64,
 ) -> Vec<(LogSourceConfig, Result<String, String>)> {
+    let docker_containers = if sources.iter().any(|s| s.containers().len() > 1) {
+        Some(Arc::new(list_docker_containers().await))
+    } else {
+        None
+    };
+
     let handles: Vec<_> = sources
         .iter()
         .cloned()
         .map(|src| {
             let cwd = cwd.to_path_buf();
+            let docker_containers = docker_containers.clone();
             tokio::spawn(async move {
-                let res = read_single_source_raw(&cwd, &src, lines).await;
+                let res =
+                    read_single_source_raw(&cwd, &src, lines, docker_containers.as_deref()).await;
                 (src, res)
             })
         })
@@ -923,5 +971,46 @@ mod tests {
         assert!(!timed.matched);
         assert!(timed.timed_out);
         assert!(timed.entries.is_empty());
+    }
+
+    #[test]
+    fn filters_and_resolves_multi_container_docker_sources() {
+        let src = LogSourceConfig::Docker {
+            container: None,
+            containers: Some(vec!["api-dev".into(), "api-prod".into()]),
+            path: Some("/var/log/app.log".into()),
+            name: None,
+            tail_lines: None,
+        };
+        let all = vec![src.clone()];
+
+        assert_eq!(
+            filter_configured_sources(&all, Some(&["api-prod".into()])).len(),
+            1
+        );
+        assert_eq!(
+            filter_configured_sources(&all, Some(&["api-dev".into()])).len(),
+            1
+        );
+        assert!(filter_configured_sources(&all, Some(&["other".into()])).is_empty());
+
+        let running = Ok(vec![DockerContainerInfo {
+            name: "api-prod".into(),
+            image: "php:8".into(),
+            status: "Up 10m".into(),
+            state: "running".into(),
+            running: true,
+        }]);
+        assert_eq!(
+            resolve_source_container(&src, Some(&running)).unwrap(),
+            "api-prod"
+        );
+
+        let none: Result<Vec<DockerContainerInfo>, String> = Ok(vec![]);
+        assert!(
+            resolve_source_container(&src, Some(&none))
+                .unwrap_err()
+                .contains("api-dev, api-prod")
+        );
     }
 }

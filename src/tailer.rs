@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::config::LogSourceConfig;
+use crate::docker::resolve_container;
 use crate::parser::{detect_log_level, extract_timestamp, is_continuation_line};
 use crate::types::{LogEntry, StreamStatus};
 use crate::util::{now_ms, resolve_path, shell_quote};
@@ -277,34 +278,39 @@ async fn stream_task(config: LogSourceConfig, cwd: PathBuf, mut em: Emitter) {
             LogSourceConfig::File { path, .. } => {
                 run_file(&resolve_path(&cwd, path), path, tail_lines, &mut em).await
             }
-            LogSourceConfig::DockerLogs { container, .. }
-            | LogSourceConfig::Docker {
-                container,
-                path: None,
-                ..
-            } => {
-                let args = vec![
-                    "logs".to_string(),
-                    "--tail".to_string(),
-                    tail_lines.to_string(),
-                    "-f".to_string(),
-                    container.clone(),
-                ];
-                run_process("docker", &args, true, &mut em).await
+            LogSourceConfig::DockerLogs { .. } | LogSourceConfig::Docker { path: None, .. } => {
+                let candidates = config.containers();
+                match resolve_container(&candidates).await {
+                    Ok(container) => {
+                        let args = vec![
+                            "logs".to_string(),
+                            "--tail".to_string(),
+                            tail_lines.to_string(),
+                            "-f".to_string(),
+                            container,
+                        ];
+                        run_process("docker", &args, true, &mut em).await
+                    }
+                    Err(err) => err,
+                }
             }
             LogSourceConfig::Docker {
-                container,
-                path: Some(path),
-                ..
+                path: Some(path), ..
             } => {
-                let args = vec![
-                    "exec".to_string(),
-                    container.clone(),
-                    "sh".to_string(),
-                    "-c".to_string(),
-                    docker_exec_tail_script(path, tail_lines),
-                ];
-                run_process("docker", &args, false, &mut em).await
+                let candidates = config.containers();
+                match resolve_container(&candidates).await {
+                    Ok(container) => {
+                        let args = vec![
+                            "exec".to_string(),
+                            container,
+                            "sh".to_string(),
+                            "-c".to_string(),
+                            docker_exec_tail_script(path, tail_lines),
+                        ];
+                        run_process("docker", &args, false, &mut em).await
+                    }
+                    Err(err) => err,
+                }
             }
         };
 

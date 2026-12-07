@@ -21,7 +21,10 @@ pub enum LogSourceConfig {
     },
     #[serde(rename = "docker")]
     Docker {
-        container: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        container: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        containers: Option<Vec<String>>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         path: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -93,8 +96,43 @@ impl LogSourceConfig {
     pub fn container(&self) -> Option<&str> {
         match self {
             LogSourceConfig::File { .. } => None,
-            LogSourceConfig::Docker { container, .. }
-            | LogSourceConfig::DockerLogs { container, .. } => Some(container),
+            LogSourceConfig::Docker {
+                container,
+                containers,
+                ..
+            } => container.as_deref().or_else(|| {
+                containers
+                    .as_deref()
+                    .and_then(|c| c.first())
+                    .map(String::as_str)
+            }),
+            LogSourceConfig::DockerLogs { container, .. } => Some(container),
+        }
+    }
+
+    /// All configured Docker container candidates in priority order (deduplicated).
+    pub fn containers(&self) -> Vec<&str> {
+        match self {
+            LogSourceConfig::File { .. } => Vec::new(),
+            LogSourceConfig::Docker {
+                container,
+                containers,
+                ..
+            } => {
+                let mut out: Vec<&str> = Vec::new();
+                if let Some(c) = container.as_deref() {
+                    out.push(c);
+                }
+                if let Some(list) = containers.as_deref() {
+                    for c in list {
+                        if !out.contains(&c.as_str()) {
+                            out.push(c.as_str());
+                        }
+                    }
+                }
+                out
+            }
+            LogSourceConfig::DockerLogs { container, .. } => vec![container.as_str()],
         }
     }
 
@@ -179,6 +217,35 @@ fn non_empty_str(rec: &serde_json::Map<String, Value>, key: &str) -> Option<Stri
         .map(str::to_string)
 }
 
+fn non_empty_str_list(
+    rec: &serde_json::Map<String, Value>,
+    key: &str,
+    entry_num: usize,
+    type_name: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(val) = rec.get(key) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Value::Array(items) = val else {
+        return Err(format!(
+            "Entry #{entry_num} (\"{type_name}\") has an invalid \"{key}\" (expected an array of non-empty strings)."
+        ));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(format!(
+                "Entry #{entry_num} (\"{type_name}\") has an invalid \"{key}\" (expected an array of non-empty strings)."
+            ));
+        };
+        out.push(s.to_string());
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
 fn positive_tail_lines(rec: &serde_json::Map<String, Value>) -> Option<u64> {
     rec.get("tailLines")
         .and_then(Value::as_f64)
@@ -224,11 +291,16 @@ pub fn load_config(cwd: &Path) -> Result<Vec<LogSourceConfig>, String> {
                 });
             }
             Some("docker") => {
-                let container = non_empty_str(rec, "container").ok_or_else(|| {
-                    format!("Entry #{n} (\"docker\") is missing a valid \"container\".")
-                })?;
+                let container = non_empty_str(rec, "container");
+                let containers = non_empty_str_list(rec, "containers", n, "docker")?;
+                if container.is_none() && containers.is_none() {
+                    return Err(format!(
+                        "Entry #{n} (\"docker\") is missing a valid \"container\" or \"containers\"."
+                    ));
+                }
                 sources.push(LogSourceConfig::Docker {
                     container,
+                    containers,
                     path: non_empty_str(rec, "path"),
                     name,
                     tail_lines,
@@ -276,38 +348,34 @@ pub fn get_source_label(source: &LogSourceConfig) -> String {
             let base = posix_basename(&path.replace('\\', "/"));
             if base.is_empty() { path.clone() } else { base }
         }
-        LogSourceConfig::DockerLogs { container, .. }
-        | LogSourceConfig::Docker {
-            container,
-            path: None,
-            ..
-        } => {
+        LogSourceConfig::DockerLogs { container, .. } => {
             format!("{container} (stdout)")
         }
+        LogSourceConfig::Docker { path: None, .. } => {
+            format!("{} (stdout)", source.container().unwrap_or_default())
+        }
         LogSourceConfig::Docker {
-            container,
-            path: Some(path),
-            ..
-        } => format!("{container}:{}", posix_basename(path)),
+            path: Some(path), ..
+        } => format!(
+            "{}:{}",
+            source.container().unwrap_or_default(),
+            posix_basename(path)
+        ),
     }
 }
 
 pub fn get_source_subtitle(source: &LogSourceConfig) -> String {
     match source {
         LogSourceConfig::File { path, .. } => path.clone(),
-        LogSourceConfig::DockerLogs { container, .. }
-        | LogSourceConfig::Docker {
-            container,
-            path: None,
-            ..
-        } => {
+        LogSourceConfig::DockerLogs { container, .. } => {
             format!("docker logs {container}")
         }
+        LogSourceConfig::Docker { path: None, .. } => {
+            format!("docker logs {}", source.containers().join("|"))
+        }
         LogSourceConfig::Docker {
-            container,
-            path: Some(path),
-            ..
-        } => format!("docker:{container} {path}"),
+            path: Some(path), ..
+        } => format!("docker:{} {path}", source.containers().join("|")),
     }
 }
 
@@ -357,7 +425,15 @@ mod tests {
         let sample = vec![
             LogSourceConfig::file("./storage/logs/laravel.log"),
             LogSourceConfig::Docker {
-                container: "api".into(),
+                container: Some("api".into()),
+                containers: None,
+                path: Some("/var/www/html/storage/logs/laravel.log".into()),
+                name: None,
+                tail_lines: None,
+            },
+            LogSourceConfig::Docker {
+                container: None,
+                containers: Some(vec!["api-dev".into(), "api-prod".into()]),
                 path: Some("/var/www/html/storage/logs/laravel.log".into()),
                 name: None,
                 tail_lines: None,
@@ -373,7 +449,13 @@ mod tests {
         assert_eq!(loaded, sample);
         assert_eq!(get_source_label(&loaded[0]), "laravel.log");
         assert_eq!(get_source_label(&loaded[1]), "api:laravel.log");
-        assert_eq!(get_source_label(&loaded[2]), "redis (stdout)");
+        assert_eq!(get_source_label(&loaded[2]), "api-dev:laravel.log");
+        assert_eq!(
+            get_source_subtitle(&loaded[2]),
+            "docker:api-dev|api-prod /var/www/html/storage/logs/laravel.log"
+        );
+        assert_eq!(loaded[2].containers(), vec!["api-dev", "api-prod"]);
+        assert_eq!(get_source_label(&loaded[3]), "redis (stdout)");
 
         let raw = fs::read_to_string(get_config_path(tmp.path())).unwrap();
         assert!(raw.starts_with(
@@ -387,7 +469,36 @@ mod tests {
         fs::write(get_config_path(tmp.path()), r#"[{"type":"docker"}]"#).unwrap();
         assert_eq!(
             load_config(tmp.path()).unwrap_err(),
-            "Entry #1 (\"docker\") is missing a valid \"container\"."
+            "Entry #1 (\"docker\") is missing a valid \"container\" or \"containers\"."
+        );
+        fs::write(
+            get_config_path(tmp.path()),
+            r#"[{"type":"docker","containers":[]}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_config(tmp.path()).unwrap_err(),
+            "Entry #1 (\"docker\") is missing a valid \"container\" or \"containers\"."
+        );
+        fs::write(
+            get_config_path(tmp.path()),
+            r#"[{"type":"docker","containers":["api",""]}]"#,
+        )
+        .unwrap();
+        assert!(
+            load_config(tmp.path())
+                .unwrap_err()
+                .contains("invalid \"containers\"")
+        );
+        fs::write(
+            get_config_path(tmp.path()),
+            r#"[{"type":"docker","containers":"api"}]"#,
+        )
+        .unwrap();
+        assert!(
+            load_config(tmp.path())
+                .unwrap_err()
+                .contains("invalid \"containers\"")
         );
         fs::write(get_config_path(tmp.path()), r#"[{"type":"ftp"}]"#).unwrap();
         assert!(

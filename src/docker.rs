@@ -77,6 +77,48 @@ pub async fn list_docker_containers() -> Result<Vec<DockerContainerInfo>, String
     )))
 }
 
+/// Pick the first candidate container that matches an existing Docker container,
+/// preferring running containers over stopped ones while respecting candidate order.
+pub fn pick_matching_container<'a>(
+    candidates: &[&str],
+    containers: &'a [DockerContainerInfo],
+) -> Option<&'a DockerContainerInfo> {
+    for candidate in candidates {
+        if let Some(info) = containers
+            .iter()
+            .find(|c| c.running && c.name == *candidate)
+        {
+            return Some(info);
+        }
+    }
+    for candidate in candidates {
+        if let Some(info) = containers.iter().find(|c| c.name == *candidate) {
+            return Some(info);
+        }
+    }
+    None
+}
+
+/// Resolve the first matching container name from `candidates` against live Docker containers.
+/// If only one candidate is provided, returns it directly without an extra `docker ps` call.
+pub async fn resolve_container(candidates: &[&str]) -> Result<String, String> {
+    if candidates.is_empty() {
+        return Err("No Docker container configured.".to_string());
+    }
+    if candidates.len() == 1 {
+        return Ok(candidates[0].to_string());
+    }
+    let containers = list_docker_containers().await?;
+    pick_matching_container(candidates, &containers)
+        .map(|c| c.name.clone())
+        .ok_or_else(|| {
+            format!(
+                "No matching Docker container found (tried: {})",
+                candidates.join(", ")
+            )
+        })
+}
+
 pub async fn get_container_workdir(container: &str) -> String {
     if let Ok(output) = run_command(
         "docker",
@@ -182,5 +224,37 @@ mod tests {
         assert!(entries[0].is_dir);
         let root = parse_directory_listing("/", "etc/\n");
         assert_eq!(root[0].full_path, "/etc");
+    }
+
+    #[test]
+    fn picks_first_matching_container_preferring_running() {
+        let out = "api-old\tphp:8\tExited (0) 2 hours ago\texited\n\
+                   api-blue\tphp:8\tUp 1 hour\trunning\n\
+                   api-green\tphp:8\tUp 3 hours\trunning\n";
+        let list = parse_container_list(out);
+
+        // Respects candidate order among running containers
+        assert_eq!(
+            pick_matching_container(&["api-green", "api-blue"], &list).map(|c| c.name.as_str()),
+            Some("api-green")
+        );
+        // Prefers a running candidate over an earlier stopped candidate
+        assert_eq!(
+            pick_matching_container(&["api-old", "api-blue"], &list).map(|c| c.name.as_str()),
+            Some("api-blue")
+        );
+        // Skips missing candidates and matches the first present one
+        assert_eq!(
+            pick_matching_container(&["missing", "api-blue", "api-green"], &list)
+                .map(|c| c.name.as_str()),
+            Some("api-blue")
+        );
+        // Falls back to first stopped candidate when none are running
+        assert_eq!(
+            pick_matching_container(&["missing", "api-old"], &list).map(|c| c.name.as_str()),
+            Some("api-old")
+        );
+        // Returns None when nothing matches
+        assert!(pick_matching_container(&["nope", "nada"], &list).is_none());
     }
 }

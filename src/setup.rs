@@ -767,7 +767,8 @@ impl Prompter {
             tail_lines: None,
         };
         let docker_file = |container: String, path: String| LogSourceConfig::Docker {
-            container,
+            container: Some(container),
+            containers: None,
             path: Some(path),
             name: None,
             tail_lines: None,
